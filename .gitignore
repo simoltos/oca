@@ -1,5 +1,6 @@
 oca
 *.o
+oca_tool_icons.inc
 tests/test_*
 !tests/test_*.c
 !tests/test_*.py

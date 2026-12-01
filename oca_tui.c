@@ -32,7 +32,7 @@
 #define UTF8_PENDING_MAX 4
 #define REDRAW_INTERVAL_MS 33
 #define NOTICE_DURATION_MS 3000
-#define CHEVRON_QUERY_ID "91631"
+#define GRAPHICS_QUERY_ID "91631"
 #define FOLD_FRAME_MS 22
 #define FOLD_LAST_FRAME 4
 #ifndef VIEW_HISTORY_MAX_BYTES
@@ -105,6 +105,7 @@ typedef enum {
     CONVERSATION_DIFF,
     CONVERSATION_ACTION,
     CONVERSATION_ANSWER,
+    CONVERSATION_FOLD_GAP,
 } conversation_kind;
 
 typedef struct {
@@ -113,7 +114,7 @@ typedef struct {
     int active;
     int title_saved;
     int alternate_screen;
-    int chevron_graphics;  /* -1 until the graphics query is answered, 1 on success. */
+    int tool_graphics;  /* -1 until the graphics query is answered, 1 on success. */
 } terminal_state;
 
 typedef struct {
@@ -141,6 +142,7 @@ typedef struct {
     int soft_wrap;
     size_t prefix_bytes;
     uint64_t fold_id;                 /* Stable on retained and displayed tool headers. */
+    unsigned pictogram;              /* One-based tile index. Zero draws a text header. */
     size_t fold_span, fold_offset;   /* Body row count on header, distance to header on body. */
     size_t fold_status;              /* Byte offset of a status/count suffix in a header. */
     int fold_open, fold_omitted, arrow_col;
@@ -1252,6 +1254,7 @@ static void selection_row(display_lines *frame, const display_line *line) {
         display_line *copy = &frame->items[frame->count - 1];
         copy->soft_wrap = line->soft_wrap;
         copy->fold_id = line->fold_id;
+        copy->pictogram = line->pictogram;
         copy->arrow_col = line->arrow_col;
         copy->fold_open = line->fold_open;
     }
@@ -1272,12 +1275,13 @@ static void fold_highlight(tui_app *app) {
     if (row < 0) return;
     const display_line *line = &app->screen.items[row];
     char position[40];
-    snprintf(position, sizeof(position), "\x1b[%d;1H", row + 1);
+    size_t prefix = line->pictogram ? 2 : 0;
+    snprintf(position, sizeof(position), "\x1b[%d;%zuH", row + 1, prefix + 1);
     write_text(position);
     /* Leave the trailing chevron in its own gray style. */
     if (line->arrow_col) {
         write_text("\x1b[7m");
-        write_all(line->text, previous_grapheme(line->text, strlen(line->text)));
+        write_all(line->text + prefix, previous_grapheme(line->text, strlen(line->text)) - prefix);
     } else {
         write_text(STYLE_CHEVRON "\x1b[4m");
         write_text(line->text);
@@ -1966,6 +1970,11 @@ static tui_app *main_view(tui_app *app) {
     return app->main_view ? app->main_view : app;
 }
 
+static int has_tool_graphics(const tui_app *app) {
+    const tui_app *main = app->main_view ? app->main_view : app;
+    return main->terminal.tool_graphics == 1;
+}
+
 static void retained_wrap(display_lines *target, const display_line *row, int cols) {
     size_t first = target->count;
     if (row->conversation_kind)
@@ -2037,24 +2046,30 @@ static int retained_continues(const display_line *previous, const display_line *
 static void fold_header(const tui_app *app, display_lines *page, const display_line *row, int cols) {
     /* Reserve the same trailing cell in all animation frames. */
     text_buffer line = {0};
+    unsigned icon = has_tool_graphics(app) && cols >= 5 ? row->pictogram : 0;
+    const char *text = row->text + (icon ? row->accent_end : 0);
     int used = 0, budget = cols > 2 ? cols - 2 : 0;
-    int clipped = strchr(row->text, '\n') || text_columns(row->text) > budget;
+    if (icon) {
+        buffer_append(&line, "  ", 2);
+        budget -= 2;
+    }
+    int clipped = strchr(text, '\n') || text_columns(text) > budget;
     const char *suffix = "";
-    size_t len = strlen(row->text);
+    size_t len = strlen(text);
     if (clipped && budget > 0) {
         budget--; /* Ellipsis. */
         if (row->fold_status && text_columns(row->text + row->fold_status) <= budget) {
             suffix = row->text + row->fold_status;
             budget -= text_columns(suffix);
-            len = row->fold_status;
+            len = (size_t)(suffix - text);
         }
     }
     for (size_t i = 0; i < len;) {
-        size_t sgr = sgr_length(row->text + i);
-        size_t next = sgr ? i + sgr : next_grapheme(row->text, len, i);
-        int width = sgr ? 0 : grapheme_columns(row->text + i, next - i);
-        if (row->text[i] == '\n' || used + width > budget) break;
-        buffer_append(&line, row->text + i, next - i);
+        size_t sgr = sgr_length(text + i);
+        size_t next = sgr ? i + sgr : next_grapheme(text, len, i);
+        int width = sgr ? 0 : grapheme_columns(text + i, next - i);
+        if (text[i] == '\n' || used + width > budget) break;
+        buffer_append(&line, text + i, next - i);
         used += width;
         i = next;
     }
@@ -2064,6 +2079,7 @@ static void fold_header(const tui_app *app, display_lines *page, const display_l
         buffer_append(&line, suffix, strlen(suffix));
         used += 1 + text_columns(suffix);
     }
+    if (icon) used += 2;
     if (used) { buffer_append(&line, " ", 1); used++; }
     const size_t arrow = line.length;
     const char *glyph = fold_chevron(app, row->fold_id, row->fold_open);
@@ -2073,15 +2089,16 @@ static void fold_header(const tui_app *app, display_lines *page, const display_l
     out->conversation_kind = CONVERSATION_ACTION;
     out->fold_id = row->fold_id;
     out->fold_open = row->fold_open;
+    out->pictogram = icon;
     out->arrow_col = used;
-    out->accent_style = row->accent_style;
+    out->accent_style = icon ? NULL : row->accent_style;
     out->accent_end = row->accent_end < label_bytes ? row->accent_end : label_bytes;
     out->accent2_start = arrow;
     out->accent2_end = line.length;
     out->accent2_style = STYLE_CHEVRON;
     buffer_free(&line);
     if (row->fold_open && clipped)
-        conversation_wrap(page, CONVERSATION_ACTION, 0, row->text, cols);
+        conversation_wrap(page, CONVERSATION_ACTION, 0, text + (icon && *text == ' '), cols);
     if (row->fold_open && row->fold_omitted)
         lines_wrap(page, STYLE_MUTED, "", "...[tool output omitted]", cols, SIZE_MAX, NULL, NULL);
 }
@@ -2095,6 +2112,16 @@ static size_t fold_end(const display_lines *history, size_t head, size_t limit) 
 /* Join physical slices before wrapping at the new width. */
 static size_t retained_group(const tui_app *app, display_lines *target, const display_lines *history,
                              size_t first, size_t limit, int cols) {
+    /* A completed tool owns its separator. Only the gap between two closed
+     * calls has zero height. Body whitespace and message gaps are independent. */
+    if (history->items[first].conversation_kind == CONVERSATION_FOLD_GAP &&
+        first && first + 1 < history->count) {
+        const display_line *before = &history->items[first - 1];
+        before -= before->fold_offset;
+        const display_line *after = &history->items[first + 1];
+        if (before->fold_id && after->fold_id && !before->fold_open && !after->fold_open)
+            return first + 1;
+    }
     if (history->items[first].fold_id) {
         fold_header(app, target, &history->items[first], cols);
         return history->items[first].fold_open ? first + 1 : fold_end(history, first, limit);
@@ -2204,6 +2231,7 @@ static void history_retain(tui_app *app, const display_line *row) {
     lines_add(&app->retained, row->style, text, text_bytes - 1);
     display_line *copy = &app->retained.items[app->retained.count - 1];
     copy->fold_id = row->fold_id;
+    copy->pictogram = row->pictogram;
     copy->fold_open = row->fold_open;
     copy->fold_status = row->fold_status;
     copy->fill = row->fill;
@@ -2476,12 +2504,12 @@ static size_t fold_body_range(display_lines *page, const display_lines *history,
     return height;
 }
 
-static size_t history_group_rows(const display_lines *history, int cols, size_t first, size_t end) {
+static size_t history_group_rows(const tui_app *app, const display_lines *history, size_t first, size_t end) {
     if (history->items[first].fold_offset)
-        return fold_body_range(NULL, history, first, end, cols, 0, 0);
+        return fold_body_range(NULL, history, first, end, app->cols, 0, 0);
     display_lines wrapped = {0};
     if (history->items[first].fold_id && !history->items[first].fold_open) return 1;
-    retained_group(NULL, &wrapped, history, first, end, cols);
+    retained_group(app, &wrapped, history, first, end, app->cols);
     size_t count = wrapped.count;
     lines_free(&wrapped);
     return count;
@@ -2524,7 +2552,7 @@ static void history_scroll(tui_app *app, int direction, size_t step) {
     size_t tail = history_tail_end(history, viewport);
     if (direction < 0 && !skip && end == history->count) end = tail;
     if (end && skip) {
-        size_t count = history_group_rows(history, app->cols, history_group_first(history, end), end);
+        size_t count = history_group_rows(app, history, history_group_first(history, end), end);
         if (skip >= count) skip = count ? count - 1 : 0;
     }
     if (direction < 0) {
@@ -2544,7 +2572,7 @@ static void history_scroll(tui_app *app, int direction, size_t step) {
     }
     while (step && direction < 0 && end) {
         size_t first = history_group_first(history, end);
-        size_t count = history_group_rows(history, app->cols, first, end);
+        size_t count = history_group_rows(app, history, first, end);
         size_t visible = count - skip;
         if (step < visible) { skip += step; break; }
         if (!first) { skip = count ? count - 1 : 0; break; }
@@ -2559,7 +2587,7 @@ static void history_scroll(tui_app *app, int direction, size_t step) {
             step -= move;
         } else if (end < history->count) {
             size_t next = history_group_end(history, end);
-            size_t count = history_group_rows(history, app->cols, end, next);
+            size_t count = history_group_rows(app, history, end, next);
             end = next;
             if (step < count) { skip = count - step; break; }
             step -= count;
@@ -2583,7 +2611,7 @@ static int overlay_history(tui_app *app, display_lines *page, size_t rows) {
     size_t end = app->view_end < history->count ? app->view_end : history->count;
     size_t skip = app->view_skip;
     if (end && skip) {
-        size_t count = history_group_rows(history, app->cols, history_group_first(history, end), end);
+        size_t count = history_group_rows(app, history, history_group_first(history, end), end);
         if (skip >= count) skip = count ? count - 1 : 0;
     } else skip = 0;
     app->view_skip = skip;
@@ -2592,7 +2620,7 @@ static int overlay_history(tui_app *app, display_lines *page, size_t rows) {
     while (first && height < rows + skip) {
         size_t last = first;
         first = history_group_first(history, last);
-        size_t group_height = history_group_rows(history, app->cols, first, last);
+        size_t group_height = history_group_rows(app, history, first, last);
         if (last == end) last_height = group_height;
         height += group_height;
     }
@@ -2634,7 +2662,7 @@ static void fold_place(tui_app *app, size_t index, int row) {
     size_t end = index, skip = 0;
     while (remaining && end < app->retained.count) {
         size_t next = history_group_end(&app->retained, end);
-        size_t height = history_group_rows(&app->retained, app->cols, end, next);
+        size_t height = history_group_rows(app, &app->retained, end, next);
         if (height > remaining) skip = height - remaining;
         remaining -= height < remaining ? height : remaining;
         end = next;
@@ -2811,6 +2839,34 @@ static size_t append_menu(tui_app *app, display_lines *lines, size_t menu_rows,
 
 enum { CHEVRON_WIDTH = 12, CHEVRON_HEIGHT = 24, CHEVRON_BYTES = CHEVRON_WIDTH * CHEVRON_HEIGHT * 4 };
 
+/* Left-to-right tiles in assets/tool-pictograms.png. Only model calls with
+ * artwork enter the foldable transcript; manual commands use their normal header. */
+static unsigned tool_pictogram(const char *name) {
+    static const char *const names[] = {"bash", "write", "edit", "read", "google_search", "visit_page"};
+    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (!strcmp(name, names[i])) return i + 1;
+    return 0;
+}
+
+#define TOOL_ATLAS_ID "91640"
+enum { TOOL_TILE_WIDTH = 40, TOOL_TILE_HEIGHT = 44 };
+
+static void upload_tool_atlas(void) {
+    static const unsigned char png[] = {
+#include "oca_tool_icons.inc"
+    };
+    /* Each protocol chunk carries at most 4096 base64 characters. */
+    for (size_t offset = 0; offset < sizeof(png);) {
+        size_t size = sizeof(png) - offset;
+        if (size > 3072) size = 3072;
+        write_text(offset ? "\x1b_Gq=2," : "\x1b_Ga=t,f=100,i=" TOOL_ATLAS_ID ",q=2,");
+        write_text(offset + size < sizeof(png) ? "m=1;" : "m=0;");
+        write_base64(png + offset, size);
+        write_text("\x1b\\");
+        offset += size;
+    }
+}
+
 /* Rotate the same two strokes about the cell center in pixel coordinates. */
 static void chevron_pixels(unsigned char rgba[CHEVRON_BYTES], int frame, double aspect) {
     double angle = frame * (1.5707963267948966 / FOLD_LAST_FRAME);
@@ -2832,20 +2888,31 @@ static void chevron_pixels(unsigned char rgba[CHEVRON_BYTES], int frame, double 
 }
 
 static void draw_fold_graphics(tui_app *app) {
-    if (main_view(app)->terminal.chevron_graphics != 1) return;
+    if (!has_tool_graphics(app)) return;
     size_t start = 0, end = 0;
     if (app->selected) selection_bounds(app, &start, &end);
     /* Clearing the alternate screen also clears previous placements. Upload
      * each visible orientation once in this paint, then reuse it by ID. */
     unsigned sent = 0;
+    int atlas_sent = 0;
     for (size_t i = 0; i < app->screen.count; i++) {
         const display_line *line = &app->screen.items[i];
         if (!line->fold_id || (app->cols == 1 && app->fold_focus == line->fold_id)) continue;
+        char seq[96];
+        if (line->pictogram) {
+            if (!atlas_sent) {
+                upload_tool_atlas();
+                atlas_sent = 1;
+            }
+            snprintf(seq, sizeof(seq), "\x1b[%zu;1H\x1b_Ga=p,i=" TOOL_ATLAS_ID
+                     ",x=%u,w=%d,h=%d,c=2,r=1,C=1,q=2\x1b\\",
+                     i + 1, (line->pictogram - 1) * TOOL_TILE_WIDTH, TOOL_TILE_WIDTH, TOOL_TILE_HEIGHT);
+            write_text(seq);
+        }
         size_t cell = i * (size_t)app->cols + (size_t)line->arrow_col;
         if (cell >= start && cell < end) continue;
         int frame = fold_frame(app, line->fold_id, line->fold_open);
         int id = 91632 + frame;
-        char seq[96];
         snprintf(seq, sizeof(seq), "\x1b[%zu;%dH\x1b[X", i + 1, line->arrow_col + 1);
         write_text(seq);
         if (sent & (1u << frame)) {
@@ -3339,17 +3406,13 @@ static void tool_action_lines(tui_app *app, display_lines *lines, int state, con
     cJSON_Delete(args);
 }
 
-static int foldable_tool(const char *name) {
-    return !strcmp(name, "read") || !strcmp(name, "write") || !strcmp(name, "edit") ||
-           !strcmp(name, "bash") || !strcmp(name, "google_search") || !strcmp(name, "visit_page");
-}
-
 static void fold_set_header(tui_app *app, int state, const char *result) {
     display_lines lines = {0};
     tool_action_lines(app, &lines, state, result);
     display_line *new = &lines.items[0];
     new->conversation_kind = CONVERSATION_ACTION;
     new->fold_id = app->active_fold;
+    new->pictogram = tool_pictogram(app->tool_name);
     if (state == TOOL_RUNNING) {
         new->fold_open = tool_body_visible(app, app->tool_name);
         history_retain(app, new);
@@ -3402,7 +3465,7 @@ static void tool_start(tui_app *app, const oca_core_event *event) {
     app->tool_name = copy_text(event->name ? event->name : "tool");
     app->tool_arguments = copy_text(event->text ? event->text : "{}");
     app->manual_bash = event->manual_bash;
-    if (!app->manual_bash && foldable_tool(app->tool_name)) fold_begin(app);
+    if (!app->manual_bash && tool_pictogram(app->tool_name)) fold_begin(app);
     app->dirty = app->redraw_urgent = 1;
 }
 
@@ -3542,7 +3605,7 @@ static void tool_result(tui_app *app, const oca_core_event *event) {
         app->tool_name = copy_text(name);
         app->tool_arguments = copy_text("{}");
         app->manual_bash = event->manual_bash;
-        if (!app->manual_bash && foldable_tool(name)) fold_begin(app);
+        if (!app->manual_bash && tool_pictogram(name)) fold_begin(app);
     }
     if (!strcmp(name, "ask_user") && event->tool_state == OCA_TOOL_COMPLETE) {
         if (app->replaying) replay_interaction(app, event->text);
@@ -3597,7 +3660,11 @@ static void tool_result(tui_app *app, const oca_core_event *event) {
         if (!bash && state == OCA_TOOL_ERROR)
             for (size_t i = 0; i < lines.count; i++)
                 if (lines.items[i].conversation_kind == CONVERSATION_ACTION) lines.items[i].style = STYLE_DANGER;
-        history_emit(app, &lines, lines.count, 1);
+        if (app->active_fold) {
+            lines_add(&lines, STYLE_RESET, "", 0);
+            lines.items[lines.count - 1].conversation_kind = CONVERSATION_FOLD_GAP;
+        }
+        history_emit(app, &lines, lines.count, app->active_fold ? 0 : 1);
         lines_free(&lines);
     }
     if (!strcmp(name, "ask_user") && app->question_count) interaction_restore(app);
@@ -5163,12 +5230,12 @@ static void escape_fallback(tui_app *app) {
 
 static void feed_escape(tui_app *app, unsigned char byte) {
     if (app->escape_len >= 3 && !memcmp(app->escape, "\x1b_G", 3)) {
-        static const char prefix[] = "\x1b_Gi=" CHEVRON_QUERY_ID ";";
+        static const char prefix[] = "\x1b_Gi=" GRAPHICS_QUERY_ID ";";
         if (byte == '\\' && app->escape[app->escape_len - 1] == '\x1b') {
             terminal_state *term = &main_view(app)->terminal;
-            if (term->chevron_graphics == -1 && app->escape_len >= sizeof(prefix) &&
+            if (term->tool_graphics == -1 && app->escape_len >= sizeof(prefix) &&
                 !memcmp(app->escape, prefix, sizeof(prefix) - 1)) {
-                term->chevron_graphics = app->escape_len == sizeof(prefix) + 2 &&
+                term->tool_graphics = app->escape_len == sizeof(prefix) + 2 &&
                                          !memcmp(app->escape + sizeof(prefix) - 1, "OK", 2);
                 app->dirty = app->redraw_urgent = 1;
             }
@@ -5579,8 +5646,8 @@ int oca_tui_run(oca_core *core, const char *workspace, const char *initial_promp
     }
     const char *term = getenv("TERM");
     if (term && (!strcmp(term, "xterm-ghostty") || !strcmp(term, "xterm-kitty"))) {
-        app.terminal.chevron_graphics = -1;
-        write_text("\x1b_Ga=q,f=32,s=1,v=1,i=" CHEVRON_QUERY_ID ";AAAAAA==\x1b\\");
+        app.terminal.tool_graphics = -1;
+        write_text("\x1b_Ga=q,f=32,s=1,v=1,i=" GRAPHICS_QUERY_ID ";AAAAAA==\x1b\\");
     }
     terminal_title(&app);
     print_brand(&app);

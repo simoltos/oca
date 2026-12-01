@@ -109,9 +109,15 @@ prompt. The composer draft is retained while this prompt is displayed.
 Each file, web, or Bash call made by the model has a one-line header. Its
 gray chevron points right when the result is closed and down when it is open.
 Click the chevron to open or close the result below the header.
+Closed tool calls appear on consecutive rows. If either call is open,
+one blank row separates the calls. The result starts directly below its header.
 With `TERM` set to `xterm-ghostty` or `xterm-kitty`, OCA checks for graphics
-support. A positive reply enables rotation around the center of the cell.
-In text mode, the terminal font supplies the animation frames.
+support. A positive reply enables two-cell pictograms and rotates the chevron
+around the center of its cell. Text terminals use tool names and font glyphs.
+
+The terminal window represents Bash. The quill means write, the pencil on a
+document means edit, and the open book means read. The magnifying glass means
+web search. The globe with a pointer means a page visit.
 
 Press `ctrl+.` to select a tool with the keyboard. Use Up and Down to move
 between tool headers. Press Space to open or close the selected result.
@@ -123,8 +129,8 @@ each tool type, including when you resume a session. Manual `!` commands
 show their output by default. Reasoning is visible by default. The model
 and saved conversation retain the tool results.
 
-Lowercase tool labels, paths, search queries, URLs, change counts, and concise failure or interruption
-states remain visible. Hidden bodies do not appear inside failure headers.
+The header shows the tool, path, command, search query, or URL as applicable.
+It also shows change counts and short failure or interruption messages.
 Questions and goal notices remain usable independently of body settings.
 
 Expanded read results, including skills, appear as ordinary text. Expanded writes

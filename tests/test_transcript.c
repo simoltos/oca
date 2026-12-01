@@ -935,6 +935,83 @@ static int page_contains(tui_app *app, const char *text) {
     return found;
 }
 
+static void test_tool_pictograms_and_gaps(void) {
+    tui_app app = {.cols = 80, .rows = 24};
+    size_t heads[3];
+    const char *args[] = {"{\"path\":\"a.c\"}", "{\"path\":\"b.c\"}", "{\"path\":\"c.c\"}"};
+    char *results[] = {"A", "B\n\nnext", "C"};
+    for (size_t i = 0; i < 3; i++) {
+        oca_core_event event = {.name = "read", .text = (char *)args[i], .detail = "test"};
+        tool_start(&app, &event);
+        heads[i] = app.active_fold_index;
+        event.text = results[i];
+        tool_result(&app, &event);
+    }
+    transcript_literal(&app, STYLE_RESET, "after calls", 0);
+
+    for (int graphics = 0; graphics <= 1; graphics++) {
+        app.terminal.tool_graphics = graphics;
+        for (unsigned mask = 0; mask < 8; mask++) {
+            for (size_t i = 0; i < 3; i++)
+                app.retained.items[heads[i]].fold_open = !!(mask & (1u << i));
+            display_lines page = {0};
+            overlay_history(&app, &page, 24);
+            size_t pos = 0;
+            for (size_t i = 0; i < 3; i++) {
+                int open = !!(mask & (1u << i));
+                assert(pos < page.count);
+                display_line *header = &page.items[pos++];
+                char label[32];
+                snprintf(label, sizeof(label), "%s %c.c %s", graphics ? "  " : "[read]",
+                         (int)('a' + i), open ? "⌄" : "›");
+                assert(!strcmp(header->text, label));
+                assert(header->pictogram == (graphics ? tool_pictogram("read") : 0));
+                assert(header->arrow_col == text_columns(label) - 1);
+                if (open) {
+                    char body[] = {(char)('A' + i), 0};
+                    assert(pos < page.count && !strcmp(page.items[pos++].text, body));
+                    if (i == 1) {
+                        assert(pos < page.count && !*page.items[pos++].text);
+                        assert(pos < page.count && !strcmp(page.items[pos++].text, "next"));
+                    }
+                }
+                if (i == 2 || open || (mask & (2u << i)))
+                    assert(pos < page.count && !*page.items[pos++].text);
+            }
+            assert(pos + 1 == page.count && !strcmp(page.items[pos].text, "after calls"));
+            /* Scroll in both directions across gaps of zero or one row. */
+            app.history_rows = 3;
+            size_t end = page.count;
+            for (int direction = -1; direction <= 1; direction += 2) {
+                for (size_t step = 3; step < page.count; step++) {
+                    history_scroll(&app, direction, 1);
+                    if (direction < 0) end--; else end++;
+                    display_lines visible = {0};
+                    overlay_history(&app, &visible, 3);
+                    assert(visible.count >= 3);
+                    for (size_t j = 0; j < 3; j++)
+                        assert(!strcmp(visible.items[visible.count - 3 + j].text,
+                                       page.items[end - 3 + j].text));
+                    lines_free(&visible);
+                }
+            }
+            lines_free(&page);
+        }
+        /* At ten columns the pictogram fits alongside the path. The textual
+         * header wraps its full invocation into the expanded details. */
+        app.cols = 10;
+        const display_line *first = &app.retained.items[heads[0]];
+        display_lines narrow = {0};
+        fold_header(&app, &narrow, first, app.cols);
+        assert(narrow.count == history_group_rows(&app, &app.retained, heads[0], heads[0] + 1));
+        assert((narrow.count == 1) == graphics);
+        for (size_t i = 0; i < narrow.count; i++) assert(text_columns(narrow.items[i].text) <= app.cols);
+        lines_free(&narrow);
+        app.cols = 80;
+    }
+    app_free(&app);
+}
+
 static void test_fold_retention(void) {
     tui_app app = {.hidden = 1, .cols = 80, .rows = 24};
     for (int i = 0; i < 80; i++) {
@@ -1557,35 +1634,35 @@ static void feed_keys(tui_app *app, const char *bytes) {
     while (*bytes) handle_byte(app, (unsigned char)*bytes++);
 }
 
-static void test_chevron_query(void) {
+static void test_tool_graphics_query(void) {
     char draft[128] = "draft";
     tui_app main = {0};
     tui_app view = {.input = draft, .input_len = 5, .cursor = 5, .main_view = &main};
-    const char *ok = "\x1b_Gi=" CHEVRON_QUERY_ID ";OK\x1b\\";
-    main.terminal.chevron_graphics = -1;
+    const char *ok = "\x1b_Gi=" GRAPHICS_QUERY_ID ";OK\x1b\\";
+    main.terminal.tool_graphics = -1;
     feed_keys(&view, "\x1b_Gi=99;OK\x1b\\");
-    assert(main.terminal.chevron_graphics == -1 && !view.escape_len);
-    feed_keys(&view, "\x1b_Gi=" CHEVRON_QUERY_ID ";O");
-    assert(main.terminal.chevron_graphics == -1 && view.escape_deadline_ms);
+    assert(main.terminal.tool_graphics == -1 && !view.escape_len);
+    feed_keys(&view, "\x1b_Gi=" GRAPHICS_QUERY_ID ";O");
+    assert(main.terminal.tool_graphics == -1 && view.escape_deadline_ms);
     feed_keys(&view, "K\x1b"); /* The terminator can span two reads. */
-    assert(main.terminal.chevron_graphics == -1);
+    assert(main.terminal.tool_graphics == -1);
     feed_keys(&view, "\\");
-    assert(main.terminal.chevron_graphics == 1 && !view.escape_len);
+    assert(main.terminal.tool_graphics == 1 && !view.escape_len);
 
-    main.terminal.chevron_graphics = -1;
-    feed_keys(&view, "\x1b_Gi=" CHEVRON_QUERY_ID ";ERROR:");
+    main.terminal.tool_graphics = -1;
+    feed_keys(&view, "\x1b_Gi=" GRAPHICS_QUERY_ID ";ERROR:");
     for (size_t i = 0; i < 4 * ESCAPE_MAX; i++) handle_byte(&view, 'x');
     feed_keys(&view, "\x1b\\");
-    assert(!main.terminal.chevron_graphics && !view.escape_len);
+    assert(!main.terminal.tool_graphics && !view.escape_len);
     assert(!strcmp(draft, "draft"));
-    main.terminal.chevron_graphics = -1;
-    feed_keys(&view, "\x1b_Gi=" CHEVRON_QUERY_ID ";");
+    main.terminal.tool_graphics = -1;
+    feed_keys(&view, "\x1b_Gi=" GRAPHICS_QUERY_ID ";");
     escape_fallback(&view);
     assert(!view.escape_len && !view.escape_deadline_ms && !strcmp(draft, "draft"));
     feed_keys(&view, "\x1b[200~");
     feed_keys(&view, ok);
     feed_keys(&view, "\x1b[201~");
-    assert(main.terminal.chevron_graphics == -1 && !strcmp(draft + 5, ok));
+    assert(main.terminal.tool_graphics == -1 && !strcmp(draft + 5, ok));
 }
 
 static void test_selection(void) {
@@ -1642,6 +1719,32 @@ static void test_selection(void) {
     lines_free(&app.screen);
 }
 
+static void test_tool_icon_placements(FILE *capture) {
+    const char *names[] = {"bash", "write", "edit", "read", "google_search", "visit_page", "bash"};
+    tui_app app = {.terminal = {.tool_graphics = 1}, .cols = 80};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        oca_core_event e = {.name = (char *)names[i], .text = "{}", .detail = "call"};
+        tool_start(&app, &e);
+        display_lines page = {0};
+        fold_header(&app, &page, &app.retained.items[app.active_fold_index], app.cols);
+        selection_row(&app.screen, &page.items[0]);
+        lines_free(&page);
+    }
+    draw_fold_graphics(&app);
+    char *wire = capture_read(capture);
+    const char *upload = strstr(wire, "\x1b_Ga=t,f=100,i=" TOOL_ATLAS_ID);
+    assert(upload && strstr(upload, ";iVBORw0KGgo"));
+    assert(!strstr(upload + 1, "\x1b_Ga=t,f=100,i=" TOOL_ATLAS_ID));
+    for (size_t i = 0; i < app.screen.count; i++) {
+        char placement[96];
+        snprintf(placement, sizeof(placement), "\x1b[%zu;1H\x1b_Ga=p,i=" TOOL_ATLAS_ID
+                 ",x=%zu,w=40,h=44,c=2,r=1,C=1,q=2", i + 1, (i % 6) * TOOL_TILE_WIDTH);
+        assert(strstr(wire, placement));
+    }
+    free(wire);
+    app_free(&app);
+}
+
 static void test_chevron_rotation(void) {
     unsigned char pixels[CHEVRON_BYTES], previous[CHEVRON_BYTES];
     const double aspects[] = {1.6, 2., 2.4};
@@ -1668,7 +1771,7 @@ static void test_chevron_rotation(void) {
 
 int main(void) {
     assert(setlocale(LC_CTYPE, "C.UTF-8"));
-    test_chevron_query();
+    test_tool_graphics_query();
     test_chevron_rotation();
     test_selection();
     test_wrapping();
@@ -1691,6 +1794,7 @@ int main(void) {
     test_ambiguous_question_replay();
     test_prompt_history();
     test_bash_output();
+    test_tool_pictograms_and_gaps();
     test_fold_retention();
     test_frozen_tool_output();
     test_fold_wrapped_viewport();
@@ -1700,6 +1804,7 @@ int main(void) {
     int saved_stdout = dup(STDOUT_FILENO);
     assert(saved_stdout >= 0);
     assert(dup2(fileno(capture), STDOUT_FILENO) >= 0);
+    test_tool_icon_placements(capture);
     test_brand_paths();
     test_goal_output();
     test_stream(capture);

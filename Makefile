@@ -20,6 +20,13 @@ oca: $(OBJECTS)
 %.o: %.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I. -c -o $@ $<
 
+# Embed the PNG so the installed executable can render tools in any workspace.
+oca_tool_icons.inc: assets/tool-pictograms.png
+	@set -e; tmp=$$(mktemp "$@.XXXXXX"); trap 'rm -f "$$tmp" "$$tmp.bytes"' 0; \
+	od -A n -v -t u1 "$<" > "$$tmp.bytes"; \
+	awk '{for (i = 1; i <= NF; i++) printf "%s,", $$i; print ""}' "$$tmp.bytes" > "$$tmp"; \
+	mv "$$tmp" "$@"
+
 # ============================================================================
 # Installation
 # ============================================================================
@@ -169,6 +176,7 @@ sanitize:
 # ============================================================================
 
 clean:
+	rm -f oca_tool_icons.inc
 	rm -f oca $(OBJECTS) $(TEST_OBJECTS) $(TESTS) tests/oca tests/oca-fixture tests/oca-browser-fixture tests/oca_core_fixture.o tests/fixture_browser_core.o tests/fixture_llm.o tests/fixture_server.o tests/compaction_llm.o
 
 # ============================================================================
@@ -178,7 +186,7 @@ clean:
 oca.o: oca.c oca_core.h oca_llm.h oca_tui.h
 oca_core.o: oca_core.c oca_core.h oca_llm.h
 oca_llm.o: oca_llm.c oca_llm.h
-oca_tui.o: oca_tui.c oca_tui.h oca_core.h oca_llm.h
+oca_tui.o: oca_tui.c oca_tui.h oca_core.h oca_llm.h oca_tool_icons.inc
 tests/fixture_llm.o: tests/fixture_llm.c oca_llm.c oca_llm.h tests/fixture_models.h
 tests/test_llm.o: tests/test_llm.c oca_llm.h tests/fixture_models.h
 tests/test_core.o: tests/test_core.c oca_core.h oca_llm.h tests/fixture_models.h
@@ -199,6 +207,6 @@ tests/test_providers.o: tests/test_providers.c oca_llm.c oca_llm.h tests/fixture
 
 tests/test_compaction.o: tests/test_compaction.c oca_core.h oca_llm.h tests/fixture_models.h
 tests/compaction_llm.o: tests/compaction_llm.c oca_llm.c oca_llm.h
-tests/test_transcript.o: tests/test_transcript.c oca_tui.c oca_tui.h oca_core.h oca_llm.h
+tests/test_transcript.o: tests/test_transcript.c oca_tui.c oca_tui.h oca_core.h oca_llm.h oca_tool_icons.inc
 tests/test_tui_core.o: tests/test_tui_core.c oca_core.c oca_core.h oca_llm.h tests/fixture_models.h
 tests/test_ephemeral.o: tests/test_ephemeral.c oca_llm.c oca_core.h oca_llm.h tests/fixture_models.h
