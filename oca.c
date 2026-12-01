@@ -351,6 +351,8 @@ static int load_config(config_store *cfg, char *err, size_t errsz) {
             if (!cJSON_IsBool(field)) goto invalid;
             *fields[i].value = cJSON_IsTrue(field);
         }
+        if (cJSON_GetObjectItemCaseSensitive(show, "bash"))
+            cfg->display.show_manual_bash = cfg->display.show_bash;
     }
     return 0;
 invalid:

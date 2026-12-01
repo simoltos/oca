@@ -925,6 +925,172 @@ static int history_contains(const tui_app *app, const char *text) {
     return 0;
 }
 
+static int page_contains(tui_app *app, const char *text) {
+    display_lines page = {0};
+    overlay_history(app, &page, 100);
+    int found = 0;
+    for (size_t i = 0; i < page.count; i++)
+        if (strstr(page.items[i].text, text)) found = 1;
+    lines_free(&page);
+    return found;
+}
+
+static void test_fold_retention(void) {
+    tui_app app = {.hidden = 1, .cols = 80, .rows = 24};
+    for (int i = 0; i < 80; i++) {
+        char body[96];
+        snprintf(body, sizeof(body), "read body %02d\nsecond line\nthird line", i);
+        oca_core_event event = {.kind = OCA_CE_TOOL_START, .name = "read",
+            .detail = "same-provider-id", .text = "{\"path\":\"nested/file\"}"};
+        handle_event(&app, &event);
+        event.kind = OCA_CE_TOOL_RESULT;
+        event.text = body;
+        event.tool_state = OCA_TOOL_COMPLETE;
+        handle_event(&app, &event);
+    }
+    assert(app.history_omitted && app.retained_bytes <= VIEW_HISTORY_MAX_BYTES);
+    assert(app.retained.count <= VIEW_HISTORY_MAX_ROWS && !page_contains(&app, "read body"));
+    uint64_t previous = 0;
+    for (size_t i = 0; i < app.retained.count; i++) {
+        display_line *row = &app.retained.items[i];
+        if (row->fold_offset) {
+            assert(row->fold_offset <= i && app.retained.items[i - row->fold_offset].fold_id);
+        } else if (row->fold_id) {
+            assert(row->fold_id > previous);
+            previous = row->fold_id;
+            row->fold_open = 1;
+        }
+    }
+    assert(page_contains(&app, "read body 79"));
+    assert(!page_contains(&app, "read body 00"));
+    app_free(&app);
+
+    app = (tui_app){.cols = 80, .rows = 24};
+    oca_core_event start = {.name = "bash", .detail = "running", .text = "{\"command\":\"long command\"}"};
+    tool_start(&app, &start);
+    char chunk[1025];
+    memset(chunk, 'x', sizeof(chunk) - 2);
+    chunk[sizeof(chunk) - 2] = '\n';
+    chunk[sizeof(chunk) - 1] = 0;
+    for (int i = 0; i < 16; i++) {
+        tool_output(&app, chunk);
+        assert(app.retained_bytes <= VIEW_HISTORY_MAX_BYTES);
+    }
+    tool_output(&app, "newest result\n");
+    assert(app.active_fold_index != SIZE_MAX && page_contains(&app, "[bash] long command"));
+    app.retained.items[app.active_fold_index].fold_open = 1;
+    assert(page_contains(&app, "...[tool output omitted]") && page_contains(&app, "newest result"));
+    app_free(&app);
+}
+
+static void test_frozen_tool_output(void) {
+    tui_app app = {.cols = 80, .rows = 12, .history_rows = 5, .display = {.show_bash = 1}};
+    oca_core_event event = {.kind = OCA_CE_TOOL_START, .name = "bash", .detail = "running",
+        .text = "{\"command\":\"long command\"}"};
+    handle_event(&app, &event);
+    event = (oca_core_event){.kind = OCA_CE_TOOL_OUTPUT, .text = "a\nb\nc\nd\n"};
+    handle_event(&app, &event);
+    /* Local goal notices can follow a tool that still has output to send. */
+    transcript_literal(&app, STYLE_MUTED, "first notice", 0);
+    transcript_literal(&app, STYLE_MUTED, "second notice", 0);
+    history_scroll(&app, -1, 1);
+    assert(app.scroll_frozen);
+    display_lines before = {0}, after = {0};
+    size_t height = (size_t)app.history_rows;
+    overlay_history(&app, &before, height);
+    assert(before.count >= height && !strcmp(before.items[before.count - 1].text, "first notice"));
+    event.text = "new A\nnew B\nnew C\n";
+    handle_event(&app, &event);
+    overlay_history(&app, &after, height);
+    assert(after.count >= height);
+    for (size_t i = 0; i < height; i++)
+        assert(!strcmp(before.items[before.count - height + i].text, after.items[after.count - height + i].text));
+    lines_free(&before);
+    lines_free(&after);
+    history_scroll(&app, 1, 100);
+    assert(!app.scroll_frozen && page_contains(&app, "new C"));
+    app_free(&app);
+}
+
+static void test_fold_wrapped_viewport(void) {
+    tui_app app = {.cols = 80, .rows = 12, .history_rows = 5, .display = {.show_bash = 1}};
+    oca_core_event start = {.name = "bash", .detail = "running", .text = "{\"command\":\"ls\"}"};
+    tool_start(&app, &start);
+    text_buffer body = {0};
+    for (int i = 0; i < 48; i++) {
+        char part[64];
+        int length = snprintf(part, sizeof(part), "%02d界é here abcdef%s", i, i % 7 == 6 ? "\n\n" : " ");
+        buffer_append(&body, part, (size_t)length);
+    }
+    /* A shell packet boundary can fall in the middle of a word. */
+    char *cut = strstr(body.data, "23界") + 1;
+    char saved = *cut;
+    *cut = 0;
+    tool_output(&app, body.data);
+    *cut = saved;
+    tool_output(&app, cut);
+    size_t height = (size_t)app.history_rows;
+    const int widths[] = {1, 4, 9};
+    for (size_t width = 0; width < sizeof(widths) / sizeof(widths[0]); width++) {
+        app.cols = widths[width];
+        display_lines full = {0};
+        fold_header(&app, &full, &app.retained.items[app.active_fold_index], app.cols);
+        size_t header_height = full.count;
+        conversation_wrap(&full, CONVERSATION_BASH, 0, body.data, app.cols);
+        size_t end = full.count;
+        assert(end > 10 * height);
+        int directions[] = {-1, -1, -1, 1, 1};
+        size_t steps[] = {height - 1, end / 2, end, height, end};
+        for (size_t move = 0;; move++) {
+            display_lines page = {0};
+            overlay_history(&app, &page, height);
+            assert(page.count >= height);
+            if (end >= header_height + height) assert(page.count == height);
+            for (size_t j = 0; j < height; j++) {
+                display_line *actual = &page.items[page.count - height + j];
+                display_line *expected = &full.items[end - height + j];
+                assert(!strcmp(actual->text, expected->text) && actual->soft_wrap == expected->soft_wrap);
+            }
+            lines_free(&page);
+            if (move == sizeof(steps) / sizeof(steps[0])) break;
+            size_t step = steps[move];
+            history_scroll(&app, directions[move], step);
+            if (directions[move] < 0) end -= step < end - height ? step : end - height;
+            else end += step < full.count - end ? step : full.count - end;
+        }
+        assert(!app.scroll_frozen);
+        lines_free(&full);
+    }
+    buffer_free(&body);
+    app_free(&app);
+}
+
+static void test_last_row_fold(void) {
+    tui_app app = {.cols = 80, .rows = 12, .history_rows = 5};
+    for (int i = 0; i < 8; i++) transcript_literal(&app, STYLE_RESET, "previous output", 0);
+    oca_core_event event = {.kind = OCA_CE_TOOL_START, .name = "bash", .detail = "running",
+        .text = "{\"command\":\"long command\"}"};
+    handle_event(&app, &event);
+    event = (oca_core_event){.kind = OCA_CE_TOOL_OUTPUT, .text = "first detail\nsecond detail\nlast detail\n"};
+    handle_event(&app, &event);
+    size_t height = (size_t)app.history_rows;
+    display_lines page = {0};
+    overlay_history(&app, &page, height);
+    assert(page.count >= height && page.items[page.count - 1].fold_id == app.active_fold);
+    lines_free(&page);
+    fold_toggle(&app, app.active_fold, (int)height - 1);
+    overlay_history(&app, &page, height);
+    size_t visible = page.count > height ? page.count - height : 0;
+    int header = 0, body = 0;
+    for (size_t i = visible; i < page.count; i++) {
+        if (page.items[i].fold_id == app.active_fold) header++;
+        if (strstr(page.items[i].text, "first detail")) body++;
+    }
+    assert(header == 1 && body == 1);
+    lines_free(&page);
+    app_free(&app);
+}
+
 static void test_bash_output(void) {
     tui_app app = {.hidden = 1, .cols = 80, .rows = 24};
     oca_core_event event = {.kind = OCA_CE_TOOL_START, .name = "bash", .detail = "run-1",
@@ -936,13 +1102,13 @@ static void test_bash_output(void) {
         event = (oca_core_event){.kind = OCA_CE_TOOL_OUTPUT, .text = line};
         handle_event(&app, &event);
     }
-    assert(!app.retained.count);
+    assert(page_contains(&app, "[bash] printf log") && !page_contains(&app, "output-"));
     event = (oca_core_event){.kind = OCA_CE_TOOL_RESULT, .name = "bash", .detail = "run-1",
                             .text = "output-000\noutput-019\n[exit 0]",
                             .tool_state = OCA_TOOL_COMPLETE};
     handle_event(&app, &event);
-    assert(history_contains(&app, "[bash] printf log"));
-    assert(!history_contains(&app, "output-") && !history_contains(&app, "[exit"));
+    assert(page_contains(&app, "[bash] printf log"));
+    assert(!page_contains(&app, "output-") && !page_contains(&app, "[exit"));
     size_t rows = app.retained.count;
     handle_byte(&app, 0x0f);
     assert(app.retained.count == rows);
@@ -953,8 +1119,8 @@ static void test_bash_output(void) {
     event = (oca_core_event){.kind = OCA_CE_TOOL_RESULT, .name = "bash", .detail = "run-2",
                             .text = "failure detail\n[exit 7]", .tool_state = OCA_TOOL_COMPLETE};
     handle_event(&app, &event);
-    assert(history_contains(&app, "[bash] exit 7") && history_contains(&app, "(exit 7)"));
-    assert(!history_contains(&app, "failure detail") && !history_contains(&app, "[exit 7]"));
+    assert(page_contains(&app, "[bash] exit 7") && page_contains(&app, "(exit 7)"));
+    assert(!page_contains(&app, "failure detail") && !page_contains(&app, "[exit 7]"));
 
     event = (oca_core_event){.kind = OCA_CE_TOOL_START, .name = "bash", .detail = "run-3",
                             .text = "{\"command\":\"sleep 30\"}"};
@@ -962,15 +1128,15 @@ static void test_bash_output(void) {
     event = (oca_core_event){.kind = OCA_CE_TOOL_RESULT, .name = "bash", .detail = "run-3",
                             .text = "partial output\n[exit -1]", .tool_state = OCA_TOOL_INTERRUPTED};
     handle_event(&app, &event);
-    assert(history_contains(&app, "[bash] sleep 30") && history_contains(&app, "(interrupted)"));
-    assert(!history_contains(&app, "partial output"));
+    assert(page_contains(&app, "[bash] sleep 30") && page_contains(&app, "(interrupted)"));
+    assert(!page_contains(&app, "partial output"));
     event = (oca_core_event){.kind = OCA_CE_TOOL_START, .name = "read", .detail = "read-1", .text = "{\"path\":\"file\"}"};
     handle_event(&app, &event);
     event = (oca_core_event){.kind = OCA_CE_TOOL_RESULT, .name = "read", .detail = "read-1",
                             .text = "read output must stay hidden", .tool_state = OCA_TOOL_COMPLETE};
     handle_event(&app, &event);
-    assert(!history_contains(&app, "read output must stay hidden"));
-    assert(!history_contains(&app, "Arguments") && !history_contains(&app, "Tool output"));
+    assert(!page_contains(&app, "read output must stay hidden"));
+    assert(!page_contains(&app, "Arguments") && !page_contains(&app, "Tool output"));
     app_free(&app);
 }
 
@@ -1026,17 +1192,20 @@ static void test_tool_output(void) {
     assert(!strncmp(lines.items[0].text, "[edit] file.c (", strlen("[edit] file.c (")));
     lines_free(&lines);
     app_free(&app);
-    memset(&app, 0, sizeof(app));
+    app = (tui_app){.cols = 80, .rows = 24};
     oca_core_event event = {.name = "read", .detail = "failed-read", .text = "{\"path\":\"file.txt\"}"};
     tool_start(&app, &event);
     event.text = "file unavailable";
     event.tool_state = OCA_TOOL_ERROR;
     tool_result(&app, &event);
-    assert(app.retained.count > 0);
-    char *plain = without_styles(app.retained.items[0].text);
+    display_lines page = {0};
+    overlay_history(&app, &page, 24);
+    assert(page.count);
+    char *plain = without_styles(page.items[0].text);
     assert(strstr(plain, "[read] file.txt (failed)") && !strstr(plain, "file unavailable"));
     assert(!strstr(plain, "✦") && !strstr(plain, "ctrl"));
     free(plain);
+    lines_free(&page);
     app_free(&app);
 }
 
@@ -1164,7 +1333,7 @@ static void test_stream(FILE *capture) {
 /* Exercise the same event gate in live and replayed main/temporary views.
  * Control sequences and Markdown stay literal in reasoning and tool bodies. */
 static void test_visibility(void) {
-    const char *tools[] = {"read", "write", "edit", "bash", "goal_status"};
+    const char *tools[] = {"read", "write", "edit", "bash", "google_search", "visit_page", "goal_status"};
     const char *body = "BODY_SECRET **literal** `code` \x1b[31m\n";
     for (int enabled = 0; enabled < 2; enabled++) {
         for (int side = 0; side < 2; side++) {
@@ -1194,8 +1363,18 @@ static void test_visibility(void) {
                                 .name = entries[j].name, .detail = entries[j].detail, .tool_state = entries[j].tool_state};
                             handle_event(&app, &event);
                         }
-                        assert(!!history_contains(&app, "BODY_SECRET") ==
+                        assert(!!page_contains(&app, "BODY_SECRET") ==
                                (enabled && strcmp(tools[i], "goal_status")));
+                        size_t headers = 0;
+                        for (size_t row = 0; row < app.retained.count; row++) {
+                            display_line *line = &app.retained.items[row];
+                            if (!line->fold_id) continue;
+                            assert(line->fold_open == enabled);
+                            line->fold_open = !enabled;
+                            headers++;
+                        }
+                        assert(headers == (size_t)(strcmp(tools[i], "goal_status") != 0));
+                        assert(!!page_contains(&app, "BODY_SECRET") == (!enabled && headers));
                         assert(!tool_body_visible(&app, "ask_user"));
                         assert(!!history_contains(&app, "THOUGHT_SECRET") == enabled);
                         assert(!history_contains(&app, "Reasoned") && !history_contains(&app, "Reasoning"));
@@ -1248,7 +1427,7 @@ static void test_visibility(void) {
     for (int state = OCA_TOOL_COMPLETE; state <= OCA_TOOL_ERROR; state++) {
         tui_app app = {.cols = 100, .rows = 24,
             .display = {.show_bash = 1}};
-        oca_core_event event = {.kind = OCA_CE_TOOL_START, .name = "bash", .detail = "manual_1",
+        oca_core_event event = {.kind = OCA_CE_TOOL_START, .manual_bash = 1, .name = "bash", .detail = "manual_1",
             .text = "{\"command\":\"run\"}"};
         handle_event(&app, &event);
         event = (oca_core_event){.kind = OCA_CE_TOOL_OUTPUT, .text = "STREAM_ONLY\n"};
@@ -1258,7 +1437,7 @@ static void test_visibility(void) {
         const char *result = state == OCA_TOOL_COMPLETE ? "STREAM_ONLY\n\n[exit 0]" :
             state == OCA_TOOL_INTERRUPTED ? "STREAM_ONLY\n\nTool execution was canceled.\n[exit -1]" :
             "STREAM_ONLY\n\n[exit 1]";
-        event = (oca_core_event){.kind = OCA_CE_TOOL_RESULT, .name = "bash", .detail = "manual_1",
+        event = (oca_core_event){.kind = OCA_CE_TOOL_RESULT, .manual_bash = 1, .name = "bash", .detail = "manual_1",
             .text = (char *)result, .tool_state = state};
         handle_event(&app, &event);
         int occurrences = 0;
@@ -1291,7 +1470,7 @@ static void test_visibility(void) {
     for (int replay = 0; replay < 2; replay++) {
         tui_app app = {.cols = 100, .rows = 24, .replaying = replay,
             .display = {.show_bash = 1}};
-        oca_core_event event = {.name = "bash", .text = "[exit 9]\n[exit 0]",
+        oca_core_event event = {.manual_bash = 1, .name = "bash", .text = "[exit 9]\n[exit 0]",
             .tool_state = OCA_TOOL_COMPLETE};
         tool_result(&app, &event);
         assert(history_contains(&app, "[exit 9]")); /* Actual command output. */
@@ -1304,7 +1483,7 @@ static void test_visibility(void) {
     for (int replay = 0; replay < 2; replay++) {
         tui_app app = {.cols = 100, .rows = 24, .replaying = replay,
             .display = {.show_bash = 1}};
-        oca_core_event event = {.name = "bash", .text = "OUTPUT\n\n[exit 2]",
+        oca_core_event event = {.manual_bash = 1, .name = "bash", .text = "OUTPUT\n\n[exit 2]",
             .tool_state = OCA_TOOL_ERROR};
         tool_result(&app, &event);
         assert(app.retained.count == 4);
@@ -1314,7 +1493,7 @@ static void test_visibility(void) {
         app_free(&app);
     }
     tui_app narrow = {.cols = 80, .rows = 24};
-    oca_core_event failed = {.name = "bash", .text = "[exit 255]", .tool_state = OCA_TOOL_ERROR};
+    oca_core_event failed = {.manual_bash = 1, .name = "bash", .text = "[exit 255]", .tool_state = OCA_TOOL_ERROR};
     tool_result(&narrow, &failed);
     display_lines wrapped = {0};
     for (size_t i = 0; i < narrow.retained.count; i++) {
@@ -1374,6 +1553,41 @@ static void test_prompt_history(void) {
     assert(unlink(path) == 0 && rmdir(directory) == 0 && rmdir(home) == 0);
 }
 
+static void feed_keys(tui_app *app, const char *bytes) {
+    while (*bytes) handle_byte(app, (unsigned char)*bytes++);
+}
+
+static void test_chevron_query(void) {
+    char draft[128] = "draft";
+    tui_app main = {0};
+    tui_app view = {.input = draft, .input_len = 5, .cursor = 5, .main_view = &main};
+    const char *ok = "\x1b_Gi=" CHEVRON_QUERY_ID ";OK\x1b\\";
+    main.terminal.chevron_graphics = -1;
+    feed_keys(&view, "\x1b_Gi=99;OK\x1b\\");
+    assert(main.terminal.chevron_graphics == -1 && !view.escape_len);
+    feed_keys(&view, "\x1b_Gi=" CHEVRON_QUERY_ID ";O");
+    assert(main.terminal.chevron_graphics == -1 && view.escape_deadline_ms);
+    feed_keys(&view, "K\x1b"); /* The terminator can span two reads. */
+    assert(main.terminal.chevron_graphics == -1);
+    feed_keys(&view, "\\");
+    assert(main.terminal.chevron_graphics == 1 && !view.escape_len);
+
+    main.terminal.chevron_graphics = -1;
+    feed_keys(&view, "\x1b_Gi=" CHEVRON_QUERY_ID ";ERROR:");
+    for (size_t i = 0; i < 4 * ESCAPE_MAX; i++) handle_byte(&view, 'x');
+    feed_keys(&view, "\x1b\\");
+    assert(!main.terminal.chevron_graphics && !view.escape_len);
+    assert(!strcmp(draft, "draft"));
+    main.terminal.chevron_graphics = -1;
+    feed_keys(&view, "\x1b_Gi=" CHEVRON_QUERY_ID ";");
+    escape_fallback(&view);
+    assert(!view.escape_len && !view.escape_deadline_ms && !strcmp(draft, "draft"));
+    feed_keys(&view, "\x1b[200~");
+    feed_keys(&view, ok);
+    feed_keys(&view, "\x1b[201~");
+    assert(main.terminal.chevron_graphics == -1 && !strcmp(draft + 5, ok));
+}
+
 static void test_selection(void) {
     tui_app app = {.cols = 20};
     display_lines frame = {0};
@@ -1428,8 +1642,34 @@ static void test_selection(void) {
     lines_free(&app.screen);
 }
 
+static void test_chevron_rotation(void) {
+    unsigned char pixels[CHEVRON_BYTES], previous[CHEVRON_BYTES];
+    const double aspects[] = {1.6, 2., 2.4};
+    for (size_t i = 0; i < sizeof(aspects) / sizeof(aspects[0]); i++) {
+        for (int frame = 0; frame <= FOLD_LAST_FRAME; frame++) {
+            chevron_pixels(pixels, frame, aspects[i]);
+            double ink = 0., xsum = 0., ysum = 0.;
+            for (int y = 0; y < CHEVRON_HEIGHT; y++) {
+                for (int x = 0; x < CHEVRON_WIDTH; x++) {
+                    unsigned char *p = &pixels[(y * CHEVRON_WIDTH + x) * 4];
+                    assert(p[0] == 150 && p[1] == 150 && p[2] == 150);
+                    ink += p[3];
+                    xsum += (x + .5) * p[3];
+                    ysum += (y + .5) * p[3];
+                }
+            }
+            assert(ink > 0 && fabs(xsum / ink - CHEVRON_WIDTH * .5) < .25);
+            assert(fabs(ysum / ink - CHEVRON_HEIGHT * .5) < .25);
+            assert(!frame || memcmp(pixels, previous, sizeof(pixels)));
+            memcpy(previous, pixels, sizeof(pixels));
+        }
+    }
+}
+
 int main(void) {
     assert(setlocale(LC_CTYPE, "C.UTF-8"));
+    test_chevron_query();
+    test_chevron_rotation();
     test_selection();
     test_wrapping();
     test_help_layout();
@@ -1451,6 +1691,10 @@ int main(void) {
     test_ambiguous_question_replay();
     test_prompt_history();
     test_bash_output();
+    test_fold_retention();
+    test_frozen_tool_output();
+    test_fold_wrapped_viewport();
+    test_last_row_fold();
     FILE *capture = tmpfile();
     assert(capture);
     int saved_stdout = dup(STDOUT_FILENO);

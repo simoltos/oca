@@ -56,8 +56,8 @@ static void check_config(const char *path, const char *home) {
     config_store cfg;
     assert(load_config(&cfg, err, sizeof(err)) == 0);
     assert(!cfg.has_route && !cfg.model_aliases);
-    assert(cfg.display.show_reasoning && cfg.display.show_write && cfg.display.show_edit &&
-           cfg.display.show_bash && !cfg.display.show_read);
+    assert(cfg.display.show_reasoning && cfg.display.show_manual_bash);
+    assert(!cfg.display.show_write && !cfg.display.show_edit && !cfg.display.show_bash && !cfg.display.show_read);
     free_config(&cfg);
     assert(access(path, F_OK) < 0 && errno == ENOENT);
     assert(save_config(NULL, "k3", "high", err, sizeof(err)) == 0);
@@ -70,7 +70,8 @@ static void check_config(const char *path, const char *home) {
                "\"show\":{\"reasoning\":true,\"bash\":true}}");
     assert(load_config(&cfg, err, sizeof(err)) == 0);
     assert(cfg.has_route && !strcmp(cfg.model, "k3") && !strcmp(cfg.reasoning, "low"));
-    assert(cfg.display.show_reasoning && cfg.display.show_bash && cfg.display.show_write && cfg.display.show_edit && !cfg.display.show_read);
+    assert(cfg.display.show_reasoning && cfg.display.show_bash && cfg.display.show_manual_bash);
+    assert(!cfg.display.show_write && !cfg.display.show_edit && !cfg.display.show_read);
     free_config(&cfg);
     assert(save_config(NULL, "deepseek-flash", "high", err, sizeof(err)) == 0);
     char *text = read_text(path);
@@ -94,7 +95,7 @@ static void check_config(const char *path, const char *home) {
     write_text(path, "{\"show\":{\"reasoning\":false,\"read\":true,\"bash\":false}}");
     assert(!load_config(&cfg, err, sizeof(err)));
     assert(!cfg.display.show_reasoning && cfg.display.show_read && !cfg.display.show_bash);
-    assert(cfg.display.show_write && cfg.display.show_edit);
+    assert(!cfg.display.show_write && !cfg.display.show_edit && !cfg.display.show_manual_bash);
     free_config(&cfg);
     assert(!save_config(NULL, "k3", "high", err, sizeof(err)));
     assert(!load_config(&cfg, err, sizeof(err)));

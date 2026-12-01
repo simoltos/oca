@@ -193,19 +193,19 @@ Use `/model` or startup options to select a model and reasoning level.
 
 ### Display Preferences
 
-`show` controls display at startup. An omitted object or field uses the defaults
-below. An explicit `true` shows that content; `false` hides it.
+`show` controls display at startup. For model tool calls, `true` starts the
+result open and `false` starts it closed. You can open or close each call in
+the transcript. An omitted field uses the default below.
 
 | Field | Default | Content |
 | --- | --- | --- |
 | `reasoning` | `true` | Provider-exposed reasoning in gray italic text, when available. |
 | `read` | `false` | File reads and browser results, including skill instructions and references. |
-| `write` | `true` | Changes produced by file creation or replacement. |
-| `edit` | `true` | Changes produced by edits. |
-| `bash` | `true` | Command output, including live streaming. |
+| `write` | `false` | Changes produced by file creation or replacement. |
+| `edit` | `false` | Changes produced by edits. |
+| `bash` | `false` for model calls, `true` for manual commands | Command output, including live streaming. |
 
-Specify only exceptions. For example, this displays reads and hides reasoning
-while retaining the defaults for writes, edits, and Bash:
+The example below opens reads automatically and hides reasoning.
 
 ```json
 {
@@ -215,6 +215,8 @@ while retaining the defaults for writes, edits, and Bash:
   }
 }
 ```
+
+An explicit `show.bash` value also controls output from manual `!` commands.
 
 Merge the `show` object into your existing configuration to retain aliases and
 `last_used`. Restart OCA after changing display settings. Visibility affects

@@ -106,17 +106,28 @@ Starting the dedicated Firefox browser requires a `y`/`n` answer, with automatic
 denial after 30 seconds. An already running browser is reused without a startup
 prompt. The composer draft is retained while this prompt is displayed.
 
-Startup `show` preferences control result bodies. Reasoning, write/edit changes,
-and Bash output are visible by default; file-read and browser-result bodies are
-hidden by default. Settings apply to the main chat, temporary views, manual
-Bash, and saved-session replay. Ctrl+O has no output-expansion action.
-The model and saved conversation retain complete results regardless of display.
+Each file, web, or Bash call made by the model has a one-line header. Its
+gray chevron points right when the result is closed and down when it is open.
+Click the chevron to open or close the result below the header.
+With `TERM` set to `xterm-ghostty` or `xterm-kitty`, OCA checks for graphics
+support. A positive reply enables rotation around the center of the cell.
+In text mode, the terminal font supplies the animation frames.
+
+Press `ctrl+.` to select a tool with the keyboard. Use Up and Down to move
+between tool headers. Press Space to open or close the selected result.
+Press Esc to return to your draft. Keyboard selection requires a terminal
+that sends a distinct sequence for `ctrl+.`.
+
+Model calls start closed. The `show` preferences set the initial state for
+each tool type, including when you resume a session. Manual `!` commands
+show their output by default. Reasoning is visible by default. The model
+and saved conversation retain the tool results.
 
 Lowercase tool labels, paths, search queries, URLs, change counts, and concise failure or interruption
 states remain visible. Hidden bodies do not appear inside failure headers.
 Questions and goal notices remain usable independently of body settings.
 
-Enabled read bodies, including skills, appear as ordinary text. Enabled writes
+Expanded read results, including skills, appear as ordinary text. Expanded writes
 and edits retain numbered changes and surrounding context. Line numbers are
 gray. Added and deleted lines use dark green and dark red backgrounds across
 the full terminal row, including the numbers, with light text. The `+` and `-`
@@ -124,12 +135,10 @@ markers are green and red, with one space after the number and two before the te
 Context lines keep the normal background. Omitted sections between visible blocks
 appear as a gray `⋮` at the start of the row. Actual blank file lines keep their numbers.
 Header counts keep their existing colors.
-Enabled Bash bodies stream while the command runs. Each command has one header.
-Output rows, wrapped continuations, and completion states have two leading spaces.
-A nonzero exit adds a compact red `(exit N)` line directly after the output.
-The TUI adds no blank rows before this state; blank rows produced by the command
-remain visible. Success adds no completion line; interruption uses `(interrupted)`.
-Replay uses the same format.
+Open a Bash result during execution to see live output. Output rows and
+wrapped continuations have two leading spaces. A nonzero exit shows
+`(exit N)` on the model call header. Manual Bash shows this state after the
+output. An interrupted command shows `(interrupted)`.
 The stored execution footer remains available to the model.
 
 Model text formats inline code in cyan, bold text, italic text, and boxed tables

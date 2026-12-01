@@ -371,6 +371,7 @@ typedef struct {
     char *name;
     char *detail;
     oca_tool_state tool_state;
+    int manual_bash;         /* TOOL_START/RESULT from a user-entered ! command. */
     int session_replaced;    /* SESSION: new or loaded; name owns workspace */
     int session_new;         /* SESSION: a successful new-session action */
     oca_transcript_entry *entries;

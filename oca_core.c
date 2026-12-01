@@ -6151,6 +6151,7 @@ static void manual_bash(oca_core *c, const char *command) {
     snprintf(id, sizeof(id), "manual_%llu", (unsigned long long)++c->manual_seq);
     oca_core_event event = {0};
     event.kind = OCA_CE_TOOL_START;
+    event.manual_bash = 1;
     event.name = xstrdup("bash");
     event.detail = xstrdup(id);
     event.text = xstrdup(args.buf);
@@ -6165,6 +6166,7 @@ static void manual_bash(oca_core *c, const char *command) {
     sb_free(&args);
     event = (oca_core_event){0};
     event.kind = OCA_CE_TOOL_RESULT;
+    event.manual_bash = 1;
     event.name = xstrdup("bash");
     event.detail = xstrdup(id);
     event.text = outcome.text;

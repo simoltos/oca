@@ -306,7 +306,7 @@ static size_t utf8_need(unsigned char byte) {
 static void vt_utf8_finish(virtual_terminal *terminal) {
     mbstate_t state;
     memset(&state, 0, sizeof(state));
-    wchar_t value;
+    wchar_t value = 0;
     size_t length = mbrtowc(&value, (const char *)terminal->utf8,
                             terminal->utf8_len, &state);
     int width = length == (size_t)-1 || length == (size_t)-2 ? 1 : wcwidth(value);
@@ -321,7 +321,7 @@ static void vt_utf8_finish(virtual_terminal *terminal) {
                 assert(terminal->foreground == 0x15e6673);
                 terminal->queue_separators++;
             }
-        } else if (value == L'›') {
+        } else if (value == L'›' && terminal->foreground != 0x1969696) {
             assert(terminal->foreground == 2 || terminal->foreground == 0x1499b5b);
             terminal->user_markers++;
         } else if (value == L'✦') {
@@ -329,7 +329,10 @@ static void vt_utf8_finish(virtual_terminal *terminal) {
             terminal->assistant_markers++;
         }
     }
-    vt_put(terminal, '#', width);
+    char glyph = '#';
+    if (terminal->foreground == 0x1969696 && value == L'›') glyph = '>';
+    if (terminal->foreground == 0x1969696 && value == L'⌄') glyph = 'v';
+    vt_put(terminal, glyph, width);
     terminal->utf8_len = 0;
     terminal->utf8_need = 0;
 }
@@ -2460,6 +2463,96 @@ static void test_live_reasoning_layout(const char *executable) {
     environment_destroy(&environment);
 }
 
+static int wait_tool_arrow(app_run *run, const char *header, char glyph, int *column) {
+    long long deadline = now_ms() + 3000;
+    do {
+        int row = vt_find_row(&run->terminal, header);
+        if (row >= 0) {
+            char *line = vt_row_copy(&run->terminal, row);
+            int last = (int)strlen(line) - 1;
+            int found = last >= 0 && line[last] == glyph;
+            free(line);
+            if (found) {
+                *column = last;
+                return row;
+            }
+        }
+        app_pump(run, 20);
+    } while (now_ms() < deadline);
+    return -1;
+}
+
+static void mouse_release_at(app_run *run, int row, int from_col, int to_col) {
+    char keys[96];
+    snprintf(keys, sizeof(keys), "\x1b[<0;%d;%dM\x1b[<0;%d;%dm",
+             from_col + 1, row + 1, to_col + 1, row + 1);
+    app_send_text(run, keys);
+}
+
+static void test_tool_folding(const char *executable) {
+    test_environment environment;
+    environment_create(&environment);
+    char path[256], ready[256], release[256];
+    snprintf(path, sizeof(path), "%s/sample", environment.workspace);
+    snprintf(ready, sizeof(ready), "%s/ready", environment.workspace);
+    snprintf(release, sizeof(release), "%s/go", environment.workspace);
+    FILE *file = fopen(path, "w");
+    assert(file && fputs("READ_BODY\nEARLY_BODY\nLATE_BODY\n", file) >= 0 && !fclose(file));
+    app_run run;
+    app_start(&run, executable, &environment, 40, 120);
+    assert(app_wait_current(&run, "Ask OCA anything", 5000));
+    app_paste_text(&run, "fixture:tool read {\"path\":\"sample\",\"limit\":1}\n"
+        "fixture:tool bash {\"command\":\"sed -n 2p sample; touch ready; while [ ! -f go ]; do sleep .05; done; tail -1 sample; exit 7\"}", 1);
+    long long deadline = now_ms() + 5000;
+    while (access(ready, F_OK) && now_ms() < deadline) app_pump(&run, 25);
+    assert(!access(ready, F_OK));
+    int arrow, other;
+    int row = wait_tool_arrow(&run, "[bash] sed", '>', &arrow);
+    assert(row >= 0 && arrow > 2);
+    assert(!strstr(run.raw, "READ_BODY") && !strstr(run.raw, "EARLY_BODY"));
+    mouse_release_at(&run, row, arrow - 2, arrow - 2);
+    mouse_release_at(&run, row, arrow, arrow - 2);
+    app_settle(&run);
+    assert(!vt_rows_contain(&run.terminal, "EARLY_BODY"));
+    size_t before_toggle = run.raw_len;
+    mouse_release_at(&run, row, arrow, arrow);
+    assert(app_wait_current(&run, "EARLY_BODY", 3000));
+    assert(wait_tool_arrow(&run, "[bash] sed", 'v', &other) >= 0 && arrow == other);
+    assert(strstr(run.raw + before_toggle, "⌟"));
+
+    app_send_text(&run, "draft\x1b[D\x1b[46;5u\x1b[A ");
+    assert(app_wait_current(&run, "READ_BODY", 3000));
+    assert(vt_rows_contain(&run.terminal, "EARLY_BODY"));
+    app_send_text(&run, "\x1b[B ");
+    assert(app_wait_current_absent(&run, "EARLY_BODY", 3000));
+    assert(vt_rows_contain(&run.terminal, "READ_BODY"));
+    app_send_text(&run, "\x1b");
+    app_settle(&run);
+    app_send_text(&run, "X");
+    assert(app_wait_current(&run, "drafXt", 3000));
+    assert(vt_rows_contain(&run.terminal, "Working"));
+    assert(!strstr(run.raw, "ctrl+."));
+
+    file = fopen(release, "w");
+    assert(file && !fclose(file));
+    assert(app_wait_current(&run, "All 2 tool calls finished", 5000));
+    assert(app_wait_current_absent(&run, "Working", 5000));
+    assert(!strstr(run.raw, "LATE_BODY"));
+    assert(vt_rows_contain(&run.terminal, "(exit 7)"));
+    app_resize(&run, 40, 28);
+    row = wait_tool_arrow(&run, "[bash]", '>', &arrow);
+    assert(row >= 0 && arrow < 28);
+    mouse_release_at(&run, row, arrow, arrow);
+    assert(app_wait_current(&run, "LATE_BODY", 3000));
+    assert(vt_rows_contain(&run.terminal, "EARLY_BODY"));
+    assert(wait_tool_arrow(&run, "[bash]", 'v', &other) >= 0 && arrow == other);
+    app_resize(&run, 40, 120);
+    app_quit_without_save(&run);
+    app_close(&run);
+    assert(!unlink(path) && !unlink(ready) && !unlink(release));
+    environment_destroy(&environment);
+}
+
 static void test_default_visibility(const char *executable) {
     test_environment environment;
     environment_create(&environment);
@@ -2478,10 +2571,17 @@ static void test_default_visibility(const char *executable) {
     app_send_text(&run, "! printf '\\142\\141\\163\\150\\055\\166\\151\\163\\151\\142\\154\\145'\r");
     assert(app_wait_raw(&run, "bash-visible", 5000));
     app_send_text(&run, "fixture:tool write {\"path\":\"default-write.txt\",\"content\":\"WRITE_VISIBLE\"}\r");
-    assert(app_wait_raw(&run, "\x1b[97;48;2;24;55;35m\x1b[38;2;141;149;166m1\x1b[97;48;2;24;55;35m \x1b[32m+\x1b[97;48;2;24;55;35m  WRITE_VISIBLE", 5000));
+    assert(app_wait_current(&run, "[write] default-write.txt", 5000));
     assert(app_wait_current_absent(&run, "Working", 5000));
+    assert(!strstr(run.raw, "\x1b[97;48;2;24;55;35m  WRITE_VISIBLE"));
     app_send_text(&run, "fixture:tool edit {\"path\":\"default-write.txt\",\"old_text\":\"WRITE_VISIBLE\",\"new_text\":\"EDIT_VISIBLE\"}\r");
-    assert(app_wait_raw(&run, "\x1b[97;48;2;24;55;35m\x1b[38;2;141;149;166m1\x1b[97;48;2;24;55;35m \x1b[32m+\x1b[97;48;2;24;55;35m  EDIT_VISIBLE", 5000));
+    assert(app_wait_current(&run, "[edit] default-write.txt", 5000));
+    assert(app_wait_current_absent(&run, "Working", 5000));
+    assert(!strstr(run.raw, "\x1b[97;48;2;24;55;35m  EDIT_VISIBLE"));
+    app_send_text(&run, "\x1b[46;5u ");
+    assert(app_wait_raw(&run, "\x1b[97;48;2;24;55;35m  EDIT_VISIBLE", 3000));
+    app_send_text(&run, "\x1b");
+    app_settle(&run);
     app_quit_without_save(&run);
     app_close(&run);
     assert(!unlink(file));
@@ -2675,6 +2775,7 @@ int main(int argc, char **argv) {
     test_manual_bash(executable);
     test_startup_visibility(executable);
     test_live_reasoning_layout(executable);
+    test_tool_folding(executable);
     test_default_visibility(executable);
     test_ephemeral_chat(executable);
     test_ephemeral_scrolling(executable);
