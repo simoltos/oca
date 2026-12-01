@@ -2581,7 +2581,12 @@ static void render_block(tui_app *app) {
         stream_first = selected >= stream_rows ? selected - stream_rows + 1 : 0;
         if (stream_first + stream_rows > stream.count) stream_first = stream.count - stream_rows;
     }
-    if (stream_rows) lines_copy_range(&lines, &stream, stream_first, stream_rows);
+    /* Keep live reasoning with the transcript when there is space above the controls. */
+    size_t reasoning_rows = 0;
+    while (!question && reasoning_rows < stream_rows &&
+           stream.items[stream_first + reasoning_rows].conversation_kind == CONVERSATION_REASONING)
+        reasoning_rows++;
+    lines_copy_range(&lines, &stream, stream_first + reasoning_rows, stream_rows - reasoning_rows);
     if (gap_rows) lines_add(&lines, STYLE_RESET, "", 0);
     if (control_rows) {
         if (control_rows < control.count && queue_legend_rows && control_rows >= queue_legend_rows) {
@@ -2705,18 +2710,19 @@ static void render_block(tui_app *app) {
         free(status_line);
     }
     terminal_update_begin();
-    int history_rows = app->rows - (int)lines.count;
-    app->history_rows = history_rows;
+    int page_rows = app->rows - (int)lines.count;
+    app->history_rows = page_rows - (int)reasoning_rows;
     app->preview_rows = !question && following ? (int)stream_rows : 0;
     if (app->scroll_frozen) history_scroll(app, -1, 0);
     display_lines page = {0};
-    int has_brand = overlay_history(app, &page, (size_t)history_rows);
-    size_t shown = page.count < (size_t)history_rows ? page.count : (size_t)history_rows;
+    int has_brand = overlay_history(app, &page, (size_t)app->history_rows);
+    lines_copy_range(&page, &stream, stream_first, reasoning_rows);
+    size_t shown = page.count < (size_t)page_rows ? page.count : (size_t)page_rows;
     /* Keep a fully visible welcome banner at the top of the viewport. */
-    size_t padding = has_brand && page.count == shown ? 0 : (size_t)history_rows - shown;
+    size_t padding = has_brand && page.count == shown ? 0 : (size_t)page_rows - shown;
     display_lines frame = {0};
     write_text("\x1b[H\x1b[2J");
-    for (int i = 0; i < history_rows; i++) {
+    for (int i = 0; i < page_rows; i++) {
         selection_row(&frame, (size_t)i >= padding && (size_t)i - padding < shown ?
             &page.items[page.count - shown + (size_t)i - padding] : NULL);
         if ((size_t)i >= padding && (size_t)i - padding < shown)
@@ -2724,7 +2730,7 @@ static void render_block(tui_app *app) {
         write_text("\r\n");
     }
     lines_free(&page);
-    desired += history_rows;
+    desired += page_rows;
     for (size_t i = 0; i < lines.count; i++) {
         selection_row(&frame, &lines.items[i]);
         write_display_line(&lines.items[i], app->cols);

@@ -2423,6 +2423,33 @@ static void test_startup_visibility(const char *executable) {
     }
 }
 
+static void test_live_reasoning_layout(const char *executable) {
+    test_environment environment;
+    environment_create(&environment);
+    environment_visibility(&environment, 1);
+    app_run run;
+    app_start(&run, executable, &environment, 24, 80);
+    assert(app_wait_current(&run, "Ask OCA anything", 5000));
+    app_send_text(&run, "fixture:hang\r");
+    assert(app_wait_current(&run, "Reviewing the fixture request.", 3000));
+    int prompt_row = vt_find_row(&run.terminal, "fixture:hang");
+    assert(prompt_row >= 0);
+    int first_row = prompt_row + 3; /* Two blank rows separate messages. */
+    assert(vt_find_last_row(&run.terminal, "Reviewing the fixture") == first_row);
+
+    app_resize(&run, 24, 25);
+    assert(app_wait_current(&run, "request.", 3000));
+    assert(vt_find_row(&run.terminal, "Reviewing the fixture") == first_row);
+    assert(vt_find_last_row(&run.terminal, "request.") == first_row + 1);
+    app_send_text(&run, "\x1b");
+    assert(app_wait_current_absent(&run, "Working", 5000));
+    assert(app_wait_current_absent(&run, "Canceling", 5000));
+    assert(vt_find_row(&run.terminal, "request.") == first_row + 1);
+    app_quit_without_save(&run);
+    app_close(&run);
+    environment_destroy(&environment);
+}
+
 static void test_default_visibility(const char *executable) {
     test_environment environment;
     environment_create(&environment);
@@ -2637,6 +2664,7 @@ int main(int argc, char **argv) {
     test_session_replay(executable);
     test_manual_bash(executable);
     test_startup_visibility(executable);
+    test_live_reasoning_layout(executable);
     test_default_visibility(executable);
     test_ephemeral_chat(executable);
     test_ephemeral_scrolling(executable);
