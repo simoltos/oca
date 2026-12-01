@@ -120,7 +120,9 @@ document means edit, and the open book means read. The magnifying glass means
 web search. The globe with a pointer means a page visit.
 
 Press `ctrl+.` to select a tool with the keyboard. Use Up and Down to move
-between tool headers. Press Space to open or close the selected result.
+between tool headers. Scrolling with the wheel, touchpad, PageUp, or PageDown
+keeps the same tool selected. Press Space to open or close its result.
+If the header is off screen, Space brings it back into view.
 Press Esc to return to your draft. Keyboard selection requires a terminal
 that sends a distinct sequence for `ctrl+.`.
 

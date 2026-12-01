@@ -2553,6 +2553,60 @@ static void test_tool_folding(const char *executable) {
     environment_destroy(&environment);
 }
 
+static void test_scroll_with_selected_tool(const char *executable) {
+    test_environment environment;
+    environment_create(&environment);
+    char path[256];
+    snprintf(path, sizeof(path), "%s/scroll.txt", environment.workspace);
+    FILE *file = fopen(path, "w");
+    assert(file);
+    for (int i = 1; i <= 80; i++) assert(fprintf(file, "detail-%02d\n", i) > 0);
+    assert(!fclose(file));
+
+    app_run run;
+    app_start(&run, executable, &environment, 24, 100);
+    assert(app_wait_current(&run, "Ask OCA anything", 5000));
+    app_paste_text(&run, "fixture:tool read {\"path\":\"scroll.txt\"}\n"
+                         "fixture:tool bash {\"command\":\"true\"}", 1);
+    assert(app_wait_current(&run, "All 2 tool calls finished", 5000));
+    assert(app_wait_current_absent(&run, "Working", 3000));
+    app_send_text(&run, "draft\x1b[D\x1b[46;5u\x1b[A");
+    app_settle(&run);
+    app_send_text(&run, "\x1b[<64;4;4M ");
+    int arrow;
+    int row = wait_tool_arrow(&run, "[read] scroll.txt", 'v', &arrow);
+    assert(row >= 3 && vt_rows_contain(&run.terminal, "detail-01"));
+
+    app_send_text(&run, "\x1b[<65;4;4M");
+    app_settle(&run);
+    assert(vt_find_row(&run.terminal, "[read] scroll.txt") == row - 3);
+    assert(!run.terminal.cursor_visible);
+    app_send_text(&run, "\x1b[<64;4;4M");
+    app_settle(&run);
+    assert(vt_find_row(&run.terminal, "[read] scroll.txt") == row);
+
+    app_send_text(&run, "\x1b[6~");
+    assert(app_wait_current_absent(&run, "[read] scroll.txt", 2000));
+    assert(vt_rows_contain(&run.terminal, "detail-") && !run.terminal.cursor_visible);
+    app_send_text(&run, "\x1b[5~");
+    assert(app_wait_current(&run, "[read] scroll.txt", 2000));
+    app_send_text(&run, "\x1b[6~");
+    assert(app_wait_current_absent(&run, "[read] scroll.txt", 2000));
+    app_send_text(&run, " ");
+    assert(wait_tool_arrow(&run, "[read] scroll.txt", '>', &arrow) >= 0);
+    assert(!vt_rows_contain(&run.terminal, "detail-") && !run.terminal.cursor_visible);
+    app_send_text(&run, " ");
+    assert(app_wait_current(&run, "detail-01", 2000));
+    app_send_text(&run, "\x1b");
+    app_settle(&run);
+    app_send_text(&run, "X");
+    assert(app_wait_current(&run, "drafXt", 2000));
+    app_quit_without_save(&run);
+    app_close(&run);
+    assert(!unlink(path));
+    environment_destroy(&environment);
+}
+
 static void test_default_visibility(const char *executable) {
     test_environment environment;
     environment_create(&environment);
@@ -2776,6 +2830,7 @@ int main(int argc, char **argv) {
     test_startup_visibility(executable);
     test_live_reasoning_layout(executable);
     test_tool_folding(executable);
+    test_scroll_with_selected_tool(executable);
     test_default_visibility(executable);
     test_ephemeral_chat(executable);
     test_ephemeral_scrolling(executable);

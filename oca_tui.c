@@ -189,7 +189,7 @@ struct tui_app {
     size_t selection_anchor, selection_end; /* Screen cell offsets. */
     int screen_cols;
     uint64_t fold_focus, fold_mouse_down;
-    int fold_focus_row;
+    int fold_focus_row;         /* Anchor for redraws, or -1 after the user scrolls. */
     display_lines retained;
     size_t retained_bytes;
     size_t view_end;
@@ -2528,6 +2528,7 @@ static size_t history_tail_end(const display_lines *history, size_t rows) {
 }
 
 static void history_scroll(tui_app *app, int direction, size_t step) {
+    if (step && app->fold_focus) app->fold_focus_row = -1;
     int newly_frozen = 0, resume_at_tail = direction > 0;
     if (direction < 0 && !app->scroll_frozen &&
         app->view_end == app->retained.count && !app->view_skip) {
@@ -2729,6 +2730,10 @@ static void fold_toggle(tui_app *app, uint64_t id, int row) {
     header->fold_open = !header->fold_open;
     fold_animation_start(app, id, header->fold_open);
     int rows = app->history_rows + app->preview_rows;
+    if (row < 0) {
+        row = fold_screen_row(app, id);
+        if (row < 0) row = rows / 2;
+    }
     if (header->fold_open && rows > 1 && row >= rows - 1)
         row = rows > 2 ? rows - 3 : 0;
     if (app->fold_focus) {
@@ -2937,7 +2942,7 @@ static void render_block(tui_app *app) {
     if (app->fold_focus) {
         size_t index = fold_before(&app->retained, app->retained.count, app->fold_focus);
         if (index == SIZE_MAX || app->menu != MENU_NONE) app->fold_focus = 0;
-        else fold_place(app, index, app->fold_focus_row);
+        else if (app->fold_focus_row >= 0) fold_place(app, index, app->fold_focus_row);
     }
     display_lines stream = {0};
     text_buffer preview = {0};
@@ -4946,7 +4951,7 @@ static void mouse_report(tui_app *app) {
     unsigned button = values[0] & ~28u; /* Shift, Alt, Ctrl do not change direction. */
     if (*at == 'M' && (button == 64 || button == 65) &&
         app->menu == MENU_NONE && app->history_rows + app->preview_rows > 0) {
-        app->fold_focus = app->fold_mouse_down = 0;
+        app->fold_mouse_down = 0;
         app->selected = app->selecting = 0;
         history_scroll(app, button == 64 ? -1 : 1, 3);
         app->dirty = app->redraw_urgent = 1;
@@ -4990,19 +4995,19 @@ static int escape_action(tui_app *app) {
     }
     if (!strcmp(sequence, "\x1b[46;5:2u") || !strcmp(sequence, "\x1b[46;5:3u") ||
         !strcmp(sequence, "\x1b[46;1:3u")) return 1;
+    int page_scroll = !strcmp(sequence, "\x1b[5~") || !strcmp(sequence, "\x1b[6~");
     if (app->fold_focus) {
         if (!strcmp(sequence, "\x1b[A") || !strcmp(sequence, "\x1b[B")) {
             fold_select(app, sequence[2] == 'A' ? -1 : 1);
             return 1;
         }
-        if (!strcmp(sequence, "\x1b[5~") || !strcmp(sequence, "\x1b[6~") ||
-            !strcmp(sequence, "\x1b[47;5u")) app->fold_focus = 0;
-        else if (strcmp(sequence, "\x1b[200~") && strcmp(sequence, "\x1b[201~")) return 1;
+        if (!strcmp(sequence, "\x1b[47;5u")) app->fold_focus = 0;
+        else if (!page_scroll && strcmp(sequence, "\x1b[200~") && strcmp(sequence, "\x1b[201~")) return 1;
     }
     if (strcmp(sequence, "\x1b[A") && strcmp(sequence, "\x1b[B")) app->vertical_move = 0;
     if (!strcmp(sequence, "\x1b[47;5u")) {
         view_switch(app);
-    } else if (!strcmp(sequence, "\x1b[5~") || !strcmp(sequence, "\x1b[6~")) {
+    } else if (page_scroll) {
         if (app->menu == MENU_NONE && app->history_rows + app->preview_rows > 0)
             history_scroll(app, !strcmp(sequence, "\x1b[5~") ? -1 : 1,
                            app->history_rows + app->preview_rows > 1 ?
