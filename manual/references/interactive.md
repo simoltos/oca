@@ -13,7 +13,7 @@
 | Esc | Close a menu or interrupt work. Pending messages then send as soon as possible. |
 | Ctrl+X | Retrieve the oldest queued message into the editor, replacing the draft without interrupting work. |
 | Ctrl+C during main-chat work | Clear a nonempty draft. With empty input, remove the oldest queued message if present; otherwise do nothing. Use Esc to interrupt work. |
-| Ctrl+C while idle | Clear a nonempty draft. With empty input, remove the oldest queued message if present; otherwise show `Press Ctrl+D to exit` above the input box. Another press briefly hides and restores the same hint. |
+| Ctrl+C while idle | Clear a nonempty draft. With empty input, remove the oldest queued message if present. If both the input and queue are empty, show `Press Ctrl+D to exit` above the input box for 3 seconds. |
 | Ctrl+D in the main chat | Start exit immediately when idle with empty input; otherwise delete the next grapheme in idle input. |
 | `?` in empty input | Show keyboard shortcuts. |
 | Alt+K/L | Cycle available models. |
@@ -164,7 +164,8 @@ duration or transient messages. Working and status rows start with one space.
 Working includes `(Esc to interrupt)`, with `Esc` in cyan, when no messages are queued.
 Queued messages have their own interruption legend.
 The idle exit hint occupies the same operational row in bold yellow, aligned with Working.
-Repeated Ctrl+C presses hide that single hint for 50 ms and restore it. Typing hides it.
+While the hint is visible, another Ctrl+C restarts the 3-second timer and hides the hint for 50 ms.
+Typing hides the hint immediately.
 A single Ctrl+D starts the normal exit procedure from idle, empty main input.
 
 Ordinary user messages and the input prompt use a darker green `›`. Model messages have no icon or reserved gutter.

@@ -1814,7 +1814,7 @@ static void test_editor_and_layout(const char *executable) {
     app_settle(&run);
     size_t narrow_exit_at = run.raw_len;
     app_send_text(&run, "\x03");
-    /* The persistent chat hint may be clipped in this short view. */
+    /* The exit hint may be clipped in this short view. */
     assert(app_wait_raw_after(&run, narrow_exit_at, "Press Ctrl+D", 2000));
 
     app_send_text(&run, "safe\x1b[200~");
@@ -1894,12 +1894,18 @@ static void test_new_controls(const char *executable) {
     app_send_text(&run, "\x03");
     app_send_text(&run, "/new extra\r");
     assert(app_wait_current(&run, "# /new extra", 2000));
+    long long hint_at = now_ms();
     app_send_text(&run, "\x03\x03");
     assert(app_wait_current(&run, "Press Ctrl+D", 2000));
     assert(app_wait_raw(&run, "\x1b[1m\x1b[33m Press Ctrl+D to exit", 2000));
-    app_settle(&run);
-    assert(vt_rows_contain(&run.terminal, "Press Ctrl+D"));
+    assert(app_wait_current_absent(&run, "Press Ctrl+D", 4000));
+    assert(now_ms() - hint_at >= 3000);
     assert(waitpid(run.child, NULL, WNOHANG) == 0);
+
+    app_send_text(&run, "\x03");
+    assert(app_wait_current(&run, "Press Ctrl+D", 2000));
+    assert(!app_wait_current_absent(&run, "Press Ctrl+D", 500));
+    hint_at = now_ms();
     app_send_text(&run, "\x03");
     assert(app_wait_current_absent(&run, "Press Ctrl+D", 1000));
     assert(app_wait_current(&run, "Press Ctrl+D", 2000));
@@ -1912,6 +1918,10 @@ static void test_new_controls(const char *executable) {
     hint = vt_row_copy(&run.terminal, hint_row - 1);
     assert(!strstr(hint, "Press Ctrl+D"));
     free(hint);
+    assert(app_wait_current_absent(&run, "Press Ctrl+D", 4000));
+    assert(now_ms() - hint_at >= 3000);
+    app_send_text(&run, "\x03");
+    assert(app_wait_current(&run, "Press Ctrl+D", 2000));
     app_send_text(&run, "x");
     assert(app_wait_current(&run, "# x", 2000));
     assert(!vt_rows_contain(&run.terminal, "Press Ctrl+D"));

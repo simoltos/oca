@@ -30,6 +30,7 @@
 #define MENU_ROWS_MAX 8
 #define UTF8_PENDING_MAX 4
 #define REDRAW_INTERVAL_MS 33
+#define NOTICE_DURATION_MS 3000
 #ifndef VIEW_HISTORY_MAX_BYTES
 #define VIEW_HISTORY_MAX_BYTES OCA_SNAPSHOT_MAX_BYTES
 #endif
@@ -217,7 +218,7 @@ struct tui_app {
     int running;
     char notice[256];
     long long notice_deadline_ms;
-    int exit_hint;
+    long long exit_hint_deadline_ms;
     long long exit_hint_restore_ms;
     long long timer_tick_ms;
     int invalid_input;
@@ -997,9 +998,14 @@ static int status_join(char **out, const char *left, const char *right, int cols
 
 static void notice_set(tui_app *app, const char *text) {
     snprintf(app->notice, sizeof(app->notice), "%s", text);
-    app->notice_deadline_ms = monotonic_ms() + 3000;
+    app->notice_deadline_ms = monotonic_ms() + NOTICE_DURATION_MS;
     app->dirty = 1;
     app->redraw_urgent = 1;
+}
+
+static void exit_hint_clear(tui_app *app) {
+    app->exit_hint_deadline_ms = 0;
+    app->exit_hint_restore_ms = 0;
 }
 
 static void elapsed_text(const char *label, uint64_t milliseconds, char *out, size_t size) {
@@ -1034,7 +1040,7 @@ static char *shared_row(tui_app *app) {
     const char *text = NULL;
     char working[96];
     if (status.cancelling) text = "Canceling…";
-    else if (app->exit_hint) text = app->exit_hint_restore_ms ? "" : "Press Ctrl+D to exit";
+    else if (app->exit_hint_deadline_ms) text = app->exit_hint_restore_ms ? "" : "Press Ctrl+D to exit";
     else if (app->notice[0]) text = app->notice;
     else if (status.working && app->menu != MENU_INTERACTION) {
         working_text(&status, working, sizeof(working));
@@ -2595,7 +2601,7 @@ static void render_block(tui_app *app) {
         } else lines_copy_range(&lines, &control, 0, control_rows);
     }
     if (notice_rows) {
-        lines_add(&lines, app->exit_hint ? STYLE_EXIT : STYLE_MUTED, notice, strlen(notice));
+        lines_add(&lines, app->exit_hint_deadline_ms ? STYLE_EXIT : STYLE_MUTED, notice, strlen(notice));
         char *key = strstr(notice, "(Esc to interrupt)");
         if (key) {
             display_line *row = &lines.items[lines.count - 1];
@@ -3314,10 +3320,7 @@ static void input_set(tui_app *app, const char *text) {
     app->invalid_input = 0;
     size_t len = strlen(text);
     if (len > OCA_PROMPT_MAX_BYTES || !utf8_bytes_valid(text, len)) return;
-    if (len) {
-        app->exit_hint = 0;
-        app->exit_hint_restore_ms = 0;
-    }
+    if (len) exit_hint_clear(app);
     memcpy(app->input, text, len + 1);
     app->input_len = len;
     app->cursor = len;
@@ -4064,8 +4067,7 @@ static void input_clear(tui_app *app) {
 
 static void input_insert(tui_app *app, const char *data, size_t len) {
     if (!len || len > OCA_PROMPT_MAX_BYTES - app->input_len) return;
-    app->exit_hint = 0;
-    app->exit_hint_restore_ms = 0;
+    exit_hint_clear(app);
     memmove(app->input + app->cursor + len, app->input + app->cursor,
             app->input_len - app->cursor + 1);
     memcpy(app->input + app->cursor, data, len);
@@ -4654,8 +4656,7 @@ static void exit_control(tui_app *app, int key) {
             int rc = oca_core_pop_followup(app->core, &queued, err, sizeof(err));
             free(queued);
             report_action_error(app, rc, err);
-            app->exit_hint = 0;
-            app->exit_hint_restore_ms = 0;
+            exit_hint_clear(app);
             app->dirty = app->redraw_urgent = 1;
             return;
         }
@@ -4681,14 +4682,14 @@ static void exit_control(tui_app *app, int key) {
         if (key == 4) input_delete(app);
         else input_clear(app);
     } else if (key == 4) {
-        app->exit_hint = 0;
-        app->exit_hint_restore_ms = 0;
+        exit_hint_clear(app);
         char err[256];
         int rc = oca_core_quit(app->core, err, sizeof(err));
         report_action_error(app, rc, err);
     } else {
-        app->exit_hint_restore_ms = app->exit_hint ? monotonic_ms() + 50 : 0;
-        app->exit_hint = 1;
+        long long now = monotonic_ms();
+        app->exit_hint_restore_ms = app->exit_hint_deadline_ms > now ? now + 50 : 0;
+        app->exit_hint_deadline_ms = now + NOTICE_DURATION_MS;
         app->dirty = app->redraw_urgent = 1;
     }
 }
@@ -4920,9 +4921,9 @@ static int view_tick(tui_app *app, long long now) {
     }
     oca_core_status status;
     oca_core_get_status(app->core, &status);
-    if (app->exit_hint && (status.working || status.state != OCA_S_IDLE)) {
-        app->exit_hint = 0;
-        app->exit_hint_restore_ms = 0;
+    if (app->exit_hint_deadline_ms &&
+        (now >= app->exit_hint_deadline_ms || status.working || status.state != OCA_S_IDLE)) {
+        exit_hint_clear(app);
         app->dirty = app->redraw_urgent = 1;
     }
     int timed = status.working || status.goal == OCA_GOAL_ACTIVE;
@@ -4935,6 +4936,7 @@ static int view_tick(tui_app *app, long long now) {
         app->notice[0] ? app->notice_deadline_ms : 0,
         timed ? app->timer_tick_ms : 0,
         app->escape_len ? app->escape_deadline_ms : 0,
+        app->exit_hint_deadline_ms,
         app->exit_hint_restore_ms,
         app->dirty && !app->redraw_urgent ? app->last_render_ms + REDRAW_INTERVAL_MS : 0
     };
