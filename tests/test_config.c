@@ -161,14 +161,14 @@ static void check_saved_routes(const char *path) {
 static void check_aliases(const char *config, const char *models) {
     char err[256];
     config_store cfg;
-    write_text(config, "{\"model_aliases\":{\"gpt-6-astra\":\"astra\","
-                       "\"gpt-6.1-sol\":\"sol61\",\"gpt-6.1-terra\":\"terra61\",\"k3.1-pro\":\"kimi31\",\"k3\":\"mykimi\"},"
+    write_text(config, "{\"model_aliases\":{\"gpt-6.2-astra\":\"astra\","
+                       "\"gpt-6.2-sol\":\"sol62\",\"gpt-6.1-terra\":\"terra61\",\"k3.1-pro\":\"kimi31\"},"
                        "\"show\":{\"reasoning\":true}}");
     assert(!load_config(&cfg, err, sizeof(err)));
     assert(cfg.model_aliases && cfg.display.show_reasoning);
     size_t count = 0;
     const oca_model_definition *builtins = oca_llm_builtin_models(&count);
-    assert(count == 13);
+    assert(count == 6);
     oca_model_definition *definitions = calloc(count, sizeof(*definitions));
     assert(definitions);
     for (size_t i = 0; i < count; i++) {
@@ -183,13 +183,11 @@ static void check_aliases(const char *config, const char *models) {
         if (alias) definitions[i].name = alias->valuestring;
     }
     oca_llm *llm = oca_llm_create(NULL, definitions, count, err, sizeof(err));
-    assert(llm && !strcmp(oca_llm_model_resolve(llm, "astra")->id, "gpt-6-astra"));
-    const oca_model *sol = oca_llm_model_resolve(llm, "sol61");
-    assert(sol && sol == oca_llm_model_resolve(llm, "gpt-6.1-sol"));
+    assert(llm && !strcmp(oca_llm_model_resolve(llm, "astra")->id, "gpt-6.2-astra"));
+    const oca_model *sol = oca_llm_model_resolve(llm, "sol62");
+    assert(sol && sol == oca_llm_model_resolve(llm, "gpt-6.2-sol"));
     assert(!strcmp(sol->provider, "openai") && sol->credential_kind == OCA_CREDENTIAL_OAUTH);
     assert(sol->context_limit == 872000 && sol->input_limit == 828400);
-    assert(oca_llm_model_resolve(llm, "gpt-6-astra") &&
-           !strcmp(oca_llm_model_resolve(llm, "mykimi")->id, "k3"));
     const oca_model *terra = oca_llm_model_resolve(llm, "terra61");
     const oca_model *kimi = oca_llm_model_resolve(llm, "kimi31");
     assert(terra && terra == oca_llm_model_resolve(llm, "gpt-6.1-terra"));
@@ -203,7 +201,7 @@ static void check_aliases(const char *config, const char *models) {
     oca_llm_destroy(llm);
     free(definitions);
     free_config(&cfg);
-    assert(!save_config(NULL, "gpt-6-astra", "high", err, sizeof(err)));
+    assert(!save_config(NULL, "gpt-6.2-astra", "high", err, sizeof(err)));
     char *saved = read_text(config);
     assert(strstr(saved, "\"model_aliases\"") && strstr(saved, "\"astra\"") &&
            strstr(saved, "\"show\""));
@@ -211,33 +209,33 @@ static void check_aliases(const char *config, const char *models) {
 
     const char *invalid[] = {
         "{\"model_aliases\":null}",
-        "{\"model_aliases\":{\"k3\":1}}",
-        "{\"model_aliases\":{\"k3\":\"bad alias\"}}",
-        "{\"model_aliases\":{\"k3\":\"a\",\"k3\":\"b\"}}",
-        "{\"model_aliases\":{\"k3\":\"a\",\"gpt-6-astra\":\"a\"}}",
-        "{\"model_aliases\":{\"gpt-6-astra\":\"k3\"}}",
-        "{\"model_aliases\":{\"gpt-6-astra\":\"gpt-6.1-sol\"}}"
+        "{\"model_aliases\":{\"k3.1-pro\":1}}",
+        "{\"model_aliases\":{\"k3.1-pro\":\"bad alias\"}}",
+        "{\"model_aliases\":{\"k3.1-pro\":\"a\",\"k3.1-pro\":\"b\"}}",
+        "{\"model_aliases\":{\"k3.1-pro\":\"a\",\"gpt-6.2-astra\":\"a\"}}",
+        "{\"model_aliases\":{\"gpt-6.2-astra\":\"k3.1-pro\"}}",
+        "{\"model_aliases\":{\"gpt-6.2-astra\":\"gpt-6.2-sol\"}}"
     };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
         write_text(config, invalid[i]);
         assert(load_config(&cfg, err, sizeof(err)) != 0);
-        assert(save_config(NULL, "k3", "high", err, sizeof(err)) != 0);
+        assert(save_config(NULL, "k3.1-pro", "high", err, sizeof(err)) != 0);
         saved = read_text(config);
         assert(!strcmp(saved, invalid[i]));
         free(saved);
     }
 
-    const char *legacy = "{\"gpt-6-astra\":{\"alias\":\"astra\",\"provider\":\"openai\","
+    const char *legacy = "{\"gpt-6.2-astra\":{\"alias\":\"astra\",\"provider\":\"openai\","
                          "\"context_limit\":872000,\"reasoning_levels\":[\"high\"]},"
-                         "\"k3\":{\"alias\":\"mykimi\"},"
+                         "\"k3.1-pro\":{\"alias\":\"mykimi\"},"
                          "\"personal-only\":{\"provider\":\"kimi\"}}";
     write_text(models, legacy);
     write_text(config, "{\"show\":{\"reasoning\":true}}");
     assert(!load_config(&cfg, err, sizeof(err)));
     assert(!migrate_model_aliases(&cfg, err, sizeof(err)));
     assert(cfg.model_aliases && cfg.display.show_reasoning);
-    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(cfg.model_aliases, "gpt-6-astra")->valuestring, "astra"));
-    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(cfg.model_aliases, "k3")->valuestring, "mykimi"));
+    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(cfg.model_aliases, "gpt-6.2-astra")->valuestring, "astra"));
+    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(cfg.model_aliases, "k3.1-pro")->valuestring, "mykimi"));
     struct stat before, after;
     assert(!stat(config, &before));
     assert(!migrate_model_aliases(&cfg, err, sizeof(err)));
@@ -247,10 +245,10 @@ static void check_aliases(const char *config, const char *models) {
     assert(!strcmp(saved, legacy));
     free(saved);
 
-    write_text(config, "{\"model_aliases\":{\"gpt-6-astra\":\"chosen\"}}");
+    write_text(config, "{\"model_aliases\":{\"gpt-6.2-astra\":\"chosen\"}}");
     assert(!load_config(&cfg, err, sizeof(err)));
     assert(!migrate_model_aliases(&cfg, err, sizeof(err)));
-    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(cfg.model_aliases, "gpt-6-astra")->valuestring, "chosen"));
+    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(cfg.model_aliases, "gpt-6.2-astra")->valuestring, "chosen"));
     free_config(&cfg);
 
     write_text(models, "{broken");

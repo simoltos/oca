@@ -44,7 +44,7 @@ the same.
 
 Simply start a supported model, like:
 ```sh
-oca -m gpt-6-astra
+oca -m gpt-6.2-astra
 ```
 
 or, if you set `astra` as an alias for this:

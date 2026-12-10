@@ -529,6 +529,67 @@ static void test_legacy_mode(oca_llm *llm, const char *workspace) {
     assert(!unlink(path));
 }
 
+static void test_k3_resume(char *workspace) {
+    /* A user can reuse the retired ID as an alias. A saved ID is canonical. */
+    const oca_model_definition models[] = {
+        {"k3.1-pro", "k3.1-pro", "kimi", 262144, FIXTURE_LEVELS_LOW_HIGH_MAX, 3, 0},
+        {"k3", "other", "kimi", 262144, FIXTURE_LEVELS_LOW_HIGH_MAX, 3, 0}
+    };
+    char err[256], path[1024];
+    oca_llm *llm = oca_llm_create(NULL, models, 2, err, sizeof(err));
+    assert(llm);
+    msg_rec messages[] = {
+        {.role = OCA_MSG_USER, .text = "Hello"},
+        {.role = OCA_MSG_ASSISTANT, .model_id = "k3", .effort = "low",
+         .text = "Saved reply", .continuation = "old model state"}
+    };
+    session_data original = {.id = "0123456789abcdef0123456789abcdef", .workspace = workspace,
+        .model = "k3", .effort = "max", .first_kept = -1, .msgs = messages, .n_msgs = 2};
+    sbuf snapshot;
+    sb_init(&snapshot);
+    assert(!session_serialize(&original, &snapshot));
+    snprintf(path, sizeof(path), "%s/.oca/sessions/%s.oca", workspace, original.id);
+
+    for (int in_tui = 0; in_tui <= 1; in_tui++) {
+        for (int override = 0; override <= 1; override++) {
+            assert(!write_file_atomic_0600(path, snapshot.buf, snapshot.len, err, sizeof(err)));
+            oca_core_options options = {.workspace = workspace, .flags = OCA_CORE_INTERACTIVE,
+                .resume_id = in_tui ? NULL : original.id, .model = override ? "other" : NULL,
+                .reasoning_name = override ? "low" : NULL};
+            oca_core *core = oca_core_create(llm, &options, err, sizeof(err));
+            assert(core);
+            if (in_tui) {
+                assert(!oca_core_resume_session(core, original.id, err, sizeof(err)));
+                discard_kind(core, OCA_CE_SESSION);
+            }
+            oca_core_status status;
+            oca_core_get_status(core, &status);
+            const char *model = override ? "other" : "k3.1-pro";
+            const char *effort = override ? "low" : "max";
+            assert(status.route_available && !strcmp(status.model_id, model));
+            assert(!strcmp(status.reasoning_name, effort) && !status.conversation_dirty);
+            size_t length;
+            char *bytes = read_whole_file(path, OCA_SNAPSHOT_MAX_BYTES, &length, err, sizeof(err));
+            assert(bytes && length == snapshot.len && !memcmp(bytes, snapshot.buf, length));
+            free(bytes);
+            assert(!oca_core_save_session(core, err, sizeof(err)));
+            discard_kind(core, OCA_CE_SESSION);
+            oca_core_destroy(core);
+            session_data saved;
+            bytes = read_whole_file(path, OCA_SNAPSHOT_MAX_BYTES, &length, err, sizeof(err));
+            assert(bytes && !session_deserialize(bytes, length, &saved, err, sizeof(err)));
+            assert(!strcmp(saved.model, model) && !strcmp(saved.effort, effort));
+            assert(saved.n_msgs == 2 && !strcmp(saved.msgs[1].model_id, "k3"));
+            assert(!strcmp(saved.msgs[1].text, "Saved reply") && !saved.msgs[1].continuation);
+            session_data_free(&saved);
+            free(bytes);
+        }
+    }
+    sb_free(&snapshot);
+    oca_llm_destroy(llm);
+    assert(!unlink(path));
+}
+
 static void test_core_creation(oca_llm *llm, const char *workspace) {
     char error[256];
     oca_core_options options = {.workspace = workspace, .flags = OCA_CORE_COMMAND};
@@ -750,6 +811,7 @@ int main(int argc, char **argv) {
     assert(executor);
     test_core_creation(llm, root);
     test_legacy_mode(llm, root);
+    test_k3_resume(root);
     test_hints_lifetime(llm, root);
     fixture_check_atomic_write(write_file_atomic_0600, root, "tmp");
     fixture_check_atomic_write(atomic_write_text, root, "ocatmp");

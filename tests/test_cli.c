@@ -381,9 +381,11 @@ int main(int argc, char **argv) {
 
 
     const char *removed[] = {"smoke-basic", "smoke-reasoning", "smoke", "basic", "sreasoning",
-                            "ds4f", "ds4p", "deepseek-v4-pro", "deepseek-v4-flash"};
+                            "ds4f", "ds4p", "deepseek-v4-pro", "deepseek-v4-flash",
+                            "k3", "k3-256k", "kimi-for-coding", "gpt-6-astra", "gpt-6-sol",
+                            "gpt-6.1-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"};
     for (size_t i = 0; i < sizeof(removed) / sizeof(removed[0]); i++) {
-        char *selection[] = {production, "exec", "-m", (char *)removed[i], "x", NULL};
+        char *selection[] = {production, "-m", (char *)removed[i], "--reasoning", "invalid", NULL};
         value = run(production, selection, home, workspace);
         assert(value.status == 1 && strstr(value.err, "unknown model"));
     }
@@ -411,12 +413,14 @@ int main(int argc, char **argv) {
     }
     size_t rows = 0;
     for (const char *at = value.out; *at; at++) if (*at == '\n') rows++;
-    assert(rows == 14 && strstr(value.out, "signed out"));
-    assert(has_model_auth(value.out, "gpt-6.1-sol", "openai", "signed out"));
+    assert(rows == 7 && strstr(value.out, "signed out"));
+    assert(has_model_auth(value.out, "gpt-6.2-astra", "openai", "signed out"));
+    assert(has_model_auth(value.out, "gpt-6.2-sol", "openai", "signed out"));
     assert(has_model_auth(value.out, "gpt-6.1-terra", "openai", "signed out"));
+    assert(has_model_auth(value.out, "gpt-6-luna", "openai", "signed out"));
     assert(has_model_auth(value.out, "k3.1-pro", "kimi", "api-key"));
     assert(!strstr(value.out, "context=") && !strstr(value.out, "reasoning:") && !strstr(value.out, "capabilities:"));
-    assert(strstr(value.out, "deepseek-flash"));
+    assert(has_model_auth(value.out, "deepseek-flash", "deepseek", "signed out"));
     assert(!strstr(value.out, "ds4") && !strstr(value.out, "deepseek-v4-pro"));
     assert(!strstr(value.out, "output=") && !strstr(value.out, "temperature"));
 
@@ -433,7 +437,7 @@ int main(int argc, char **argv) {
             write_file(key_path, seed);
             value = run(production, models, home, workspace);
             assert(!value.status && has_model_auth(value.out, "deepseek-flash", "deepseek", "api-key"));
-            assert(has_model_auth(value.out, "gpt-6-astra", "openai", "oauth") && !strstr(value.out, "fixture-access"));
+            assert(has_model_auth(value.out, "gpt-6.2-astra", "openai", "oauth") && !strstr(value.out, "fixture-access"));
             assert(!strstr(value.out, "fixture-logout-key") && !strstr(value.err, "fixture-logout-key"));
             char *logout[] = {production, "logout", "deepseek", NULL};
             confirmation = "n\n";

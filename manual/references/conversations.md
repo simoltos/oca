@@ -13,7 +13,7 @@ project context already stored in that session.
 ```sh
 oca sessions
 oca resume SESSION_ID
-oca resume SESSION_ID -m k3 --reasoning high
+oca resume SESSION_ID -m k3.1-pro --reasoning high
 oca resume SESSION_ID -C /path/to/project
 oca delete SESSION_ID
 oca delete SESSION_ID --yes
@@ -25,8 +25,9 @@ session data, independently of model configuration and credentials. `resume` ope
 with the saved workspace unless `-C` overrides it. Model, reasoning, and diagnostic
 overrides are available; `resume` does not accept a new positional prompt.
 Delete asks for confirmation unless `-y` or `--yes` is supplied.
-The model example uses the bundled `k3` ID with `high` reasoning. A saved
-model absent from the current catalog requires another explicit selection.
+When you resume a session saved with `k3`, OCA selects `k3.1-pro` and restores the saved reasoning level.
+Use `-m` to select a different model. OCA writes the selected model ID the next time you save the session.
+Earlier replies keep their original model IDs. For other models removed from the catalog, select a model explicitly.
 Reading a saved session does not rewrite it or its provider state.
 Historical `plan` sessions open in Normal mode.
 

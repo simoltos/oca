@@ -2457,6 +2457,18 @@ static void set_title_if_first(oca_core *c, const char *prompt) {
     pthread_mutex_unlock(&c->mu);
 }
 
+/* Provider continuation data belongs to the model that produced it. */
+static void discard_other_continuations(oca_core *c) {
+    for (size_t i = 0; i < c->n_msgs; i++) {
+        msg_rec *msg = &c->msgs[i];
+        if (msg->role == OCA_MSG_ASSISTANT && msg->continuation &&
+            (!msg->model_id || strcmp(msg->model_id, c->route_model))) {
+            free(msg->continuation);
+            msg->continuation = NULL;
+        }
+    }
+}
+
 /* Persists and applies one route. Returns zero on success. */
 static int apply_route(oca_core *c, const char *model_id, oca_reasoning effort,
                        char *err, size_t errsz) {
@@ -2487,13 +2499,7 @@ static int apply_route(oca_core *c, const char *model_id, oca_reasoning effort,
     pthread_mutex_lock(&c->mu);
     snprintf(c->route_model, sizeof(c->route_model), "%s", m->id);
     c->route_effort = effort;
-    for (size_t i = 0; i < c->n_msgs; i++) {
-        if (c->msgs[i].role == OCA_MSG_ASSISTANT && c->msgs[i].continuation &&
-            (!c->msgs[i].model_id || strcmp(c->msgs[i].model_id, m->id) != 0)) {
-            free(c->msgs[i].continuation);
-            c->msgs[i].continuation = NULL;
-        }
-    }
+    discard_other_continuations(c);
     c->has_cache = 0;
     c->has_cache_input = 0;
     c->dirty = 1;
@@ -5862,18 +5868,24 @@ static int load_session(oca_core *c, const char *sid, char *err, size_t errsz) {
     c->tokens_after = sd.tokens_after;
     free(c->summary);
     c->summary = sd.summary;
-    /* Capture the saved route before releasing the session data. */
-    snprintf(c->route_model, sizeof(c->route_model), "%s", sd.model);
-    {
-        const oca_model *m = oca_llm_model_resolve(c->llm, sd.model);
+    if (c->worker_started && c->cli_route_locked) {
+        /* Interactive /resume keeps the explicit route already in use. */
+        discard_other_continuations(c);
+        c->dirty = strcmp(c->route_model, sd.model) || strcmp(route_reasoning_name(c), sd.effort);
+    } else {
+        /* Translate only the session route. Historical messages keep their model IDs. */
+        int legacy_k3 = !strcmp(sd.model, "k3");
+        const char *model = legacy_k3 ? "k3.1-pro" : sd.model;
+        const oca_model *m = oca_llm_model_resolve(c->llm, model);
+        snprintf(c->route_model, sizeof(c->route_model), "%s", model);
         c->route_effort = m ? oca_model_reasoning_index(m, sd.effort) : OCA_REASONING_NONE;
+        c->dirty = legacy_k3;
     }
     free(sd.model);
     free(sd.effort);
     c->has_session = 1;
     c->has_cache = 0;
     c->has_cache_input = 0;
-    c->dirty = 0;
     c->conversation_dirty = 0;
     pthread_mutex_unlock(&c->mu);
     return 0;
@@ -6308,8 +6320,6 @@ static void handle_action(oca_core *c, action_rec *a) {
             push_status(c);
             break;
         }
-        /* load_session stored the saved route in the route fields. A CLI
-         * override from startup keeps priority over the saved route. */
         if (!c->cli_route_locked) {
             char smodel[OCA_LLM_MODEL_ID_MAX + 1];
             oca_reasoning seff;
@@ -7106,13 +7116,7 @@ static int select_initial_route(oca_core *c, const oca_core_options *options,
     snprintf(c->route_model, sizeof(c->route_model), "%s", chosen);
     c->route_effort = effort;
     if (route_changed) c->dirty = 1;
-    for (size_t i = 0; i < c->n_msgs; i++) {
-        if (c->msgs[i].role == OCA_MSG_ASSISTANT && c->msgs[i].continuation &&
-            (!c->msgs[i].model_id || strcmp(c->msgs[i].model_id, chosen) != 0)) {
-            free(c->msgs[i].continuation);
-            c->msgs[i].continuation = NULL;
-        }
-    }
+    discard_other_continuations(c);
     return 0;
 }
 

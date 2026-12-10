@@ -32,8 +32,8 @@ The current directory is the workspace unless `-C` selects another directory.
 Starting in a workspace does not require a trust question or registration.
 
 ```sh
-oca -m k3 --reasoning high
-oca -m gpt-6-astra --reasoning high "Explain this project."
+oca -m k3.1-pro --reasoning high
+oca -m gpt-6.2-astra --reasoning high "Explain this project."
 oca exec -m deepseek-flash --reasoning off "Summarize AGENTS.md."
 ```
 
@@ -87,10 +87,10 @@ aliases and preferences. Credentials remain in `auth.json`.
 ```json
 {
   "model_aliases": {
-    "gpt-6-astra": "work"
+    "gpt-6.2-astra": "work"
   },
   "last_used": {
-    "model": "k3",
+    "model": "k3.1-pro",
     "reasoning": "high"
   },
   "show": {
@@ -118,9 +118,9 @@ Explicit `-m` selection uses the model's default reasoning unless `--reasoning`
 overrides it. The default is the level at one-based position `round(N / 2)`,
 where N is the number of configured levels, ordered lowest to highest; halves
 round up. The five ordinary GPT levels select `high`, DeepSeek Flash selects
-`low`, and the Kimi entries select `high`. IDs and aliases behave identically.
+`low`, and K3.1 Pro selects `high`. IDs and aliases behave identically.
 Starting without model options restores the last usable selection. Resuming
-without overrides uses the session's saved selection. OCA has no default model.
+without overrides restores the saved selection or uses `k3.1-pro` for a session saved with `k3`. OCA has no default model.
 Before saving a preference, it reloads the current configuration. An invalid edit stays untouched
 and disables preference saving for that invocation.
 
@@ -141,44 +141,27 @@ The compiled catalog includes these models:
 
 | Remote ID | Provider | OCA context cap | OCA input budget | Reasoning levels |
 | --- | --- | ---: | ---: | --- |
-| `gpt-6-astra` | OpenAI | 872000 | 828400 | `low`, `medium`, `high`, `xhigh`, `max` |
-| `gpt-6.1-sol` | OpenAI | 872000 | 828400 | `low`, `medium`, `high`, `xhigh`, `max` |
+| `gpt-6.2-astra` | OpenAI | 872000 | 828400 | `low`, `medium`, `high`, `xhigh`, `max` |
+| `gpt-6.2-sol` | OpenAI | 872000 | 828400 | `low`, `medium`, `high`, `xhigh`, `max` |
 | `gpt-6.1-terra` | OpenAI | 872000 | 828400 | `low`, `medium`, `high`, `xhigh`, `max` |
-| `gpt-6-sol` | OpenAI | 872000 | 828400 | `low`, `medium`, `high`, `xhigh`, `max` |
 | `gpt-6-luna` | OpenAI | 872000 | 828400 | `low`, `medium`, `high`, `xhigh`, `max` |
-| `gpt-5.6-sol` | OpenAI | 872000 | 828400 | `low`, `medium`, `high`, `xhigh`, `max` |
-| `gpt-5.6-terra` | OpenAI | 872000 | 828400 | `low`, `medium`, `high`, `xhigh`, `max` |
-| `gpt-5.6-luna` | OpenAI | 872000 | 828400 | `low`, `medium`, `high`, `xhigh`, `max` |
 | `deepseek-flash` | DeepSeek | 1048576 | 917504 | `off`, `low`, `high`, `max` |
-| `k3` | Kimi | 262144 | 245760 | `low`, `high`, `max` |
-| `k3-256k` | Kimi | 262144 | 245760 | `low`, `high`, `max` |
 | `k3.1-pro` | Kimi | 262144 | 245760 | `low`, `high`, `max` |
-| `kimi-for-coding` | Kimi | 1048576 | 1032192 | `low`, `high`, `max` |
 
 K3.1 Pro requires thinking and uses the Plus/Moderato context cap.
 
 For DeepSeek, `off` disables thinking. OpenAI uses browser OAuth; Kimi and
 DeepSeek request API keys when needed. Access depends on your provider account.
 
-Catalog metadata was checked on October 1, 2026:
-
-- OpenAI entries use the inspected Codex OAuth profile: an 872,000-token cap
-  with 95% usable input, or 828,400 tokens. These local route limits differ from
-  public API model limits: the [GPT-6.1 Sol API page](https://developers.openai.com/api/docs/models/gpt-6.1-sol)
-  lists 1,050,000 total and 922,000 input tokens. OCA uses the five ordinary
-  reasoning efforts; [Codex Ultra](https://learn.chatgpt.com/docs/models)
-  requires multi-agent behavior that OCA does not implement.
+- For OpenAI, OCA uses the context limits from the December 10, 2026 OAuth
+  model catalog. Each model allows 95% of its 872,000-token window for input.
 - DeepSeek Flash's [published model configuration](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/main/config.json)
   specifies a 1,048,576-token window. OCA subtracts 131,072, leaving
   917,504 for input. This reserve matches the largest default output at `max`
   reasoning. It is not DeepSeek's maximum output, which is 393,216 tokens.
   See the [DeepSeek Chat API](https://api-docs.deepseek.com/api/create-chat-completion/).
-- Kimi entries retain OCA's local 16,384-token output reserve. Thus
-  `k3-256k` has 262,144 total tokens and 245,760 available for input;
-  `kimi-for-coding` has 1,048,576 and 1,032,192 respectively. This reserve is
-  an OCA policy, not a documented Kimi output ceiling. `k3` uses the
-  Plus/legacy Moderato cap of 262,144; higher plans can support 1,048,576.
-  `kimi-for-coding` currently routes to K2.8 Preview.
+- For K3.1 Pro, OCA reserves 16,384 tokens for output from the 262,144-token
+  context window. This leaves 245,760 tokens for input.
   See [Kimi Code model configuration](https://www.kimi.com/code/docs/en/kimi-code/models.html).
 
 These input reserves do not set output-token limits in provider requests.
