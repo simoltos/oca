@@ -153,8 +153,10 @@ The stored execution footer remains available to the model.
 
 Model text formats inline code in cyan, bold text, italic text, and boxed tables
 with aligned, wrapped cells. Recognized inline delimiters become terminal styles.
-Headings, quotes, links, and code fences retain their source markers and use
-ordinary terminal text. Link destinations remain visible.
+Inline Markdown links to HTTP or HTTPS addresses show an underlined label.
+Terminals with OSC 8 support can open the link from that label.
+Headings, quotes, and code fences retain their source markers and use
+ordinary terminal text.
 Inline code and emphasis still render inside headings, quotes, and list text.
 Fenced code stays literal, without syntax colors or Markdown interpretation.
 User prompts remain literal.

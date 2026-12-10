@@ -68,6 +68,9 @@
 #define STYLE_PURPLE    "\x1b[38;5;177m"
 #define STYLE_LILAC     "\x1b[38;5;183m"
 #define STYLE_BADGE    STYLE_BOLD STYLE_WARNING     /* startup badge row */
+#define LINK_OPEN      "\x1b]8;;"
+#define LINK_END       "\x1b\\"
+#define LINK_CLOSE     LINK_OPEN LINK_END
 
 enum { TOOL_RUNNING = -1 };
 
@@ -163,6 +166,7 @@ typedef struct {
 } text_buffer;
 
 #define MARKDOWN_INLINE_MAX 4096
+#define LINK_URI_MAX 2083   /* VTE's OSC 8 URI limit. */
 typedef struct {
     int mode;
     int hint;
@@ -330,6 +334,7 @@ static void conversation_wrap(display_lines *lines, conversation_kind kind, int 
 static void input_clear(tui_app *app);
 static void brand_lines(tui_app *app, display_lines *lines);
 static size_t sgr_length(const char *text);
+static size_t format_length(const char *text);
 static void interaction_restore(tui_app *app);
 static void question_lines(tui_app *app, display_lines *lines, int *cursor_row, int *cursor_col);
 static void question_heading(display_lines *lines, const char *question, int cols);
@@ -947,7 +952,7 @@ static int text_columns(const char *text) {
     size_t at = 0, len = strlen(text);
     int columns = 0;
     while (at < len) {
-        size_t style = sgr_length(text + at);
+        size_t style = format_length(text + at);
         if (style) { at += style; continue; }
         size_t end = next_grapheme(text, len, at);
         int width = grapheme_columns(text + at, end - at);
@@ -1243,8 +1248,8 @@ static void selection_row(display_lines *frame, const display_line *line) {
     text_buffer plain = {0};
     const char *text = line ? line->text : "";
     for (size_t at = 0, len = strlen(text); at < len;) {
-        size_t sgr = sgr_length(text + at);
-        if (sgr) { at += sgr; continue; }
+        size_t format = format_length(text + at);
+        if (format) { at += format; continue; }
         size_t end = next_grapheme(text, len, at);
         buffer_append(&plain, text + at, end - at);
         at = end;
@@ -1382,7 +1387,7 @@ static char *conversation_safe(const char *text) {
 }
 
 enum { MD_PROSE, MD_FENCED };
-enum { MD_BOLD = 1, MD_ITALIC = 2, MD_INLINE = 4 };
+enum { MD_BOLD = 1, MD_ITALIC = 2, MD_INLINE = 4, MD_LINK = 8 };
 
 /* Formatting sequences originate here, after model text has been escaped. */
 static size_t sgr_length(const char *text) {
@@ -1394,15 +1399,50 @@ static size_t sgr_length(const char *text) {
     return 0;
 }
 
+/* Text format sequences point into the source for the lifetime of a wrap. */
+typedef struct {
+    const char *sgr, *link;
+    size_t sgr_bytes, link_bytes;
+} text_format;
+
+static size_t format_read(const char *text, text_format *state) {
+    size_t size = sgr_length(text);
+    if (size) {
+        if (state) {
+            state->sgr = text;
+            state->sgr_bytes = size;
+        }
+        return size;
+    }
+    if (strncmp(text, LINK_OPEN, sizeof(LINK_OPEN) - 1)) return 0;
+    const char *end = strchr(text + sizeof(LINK_OPEN) - 1, '\x1b');
+    if (!end || end[1] != '\\') return 0;
+    size = (size_t)(end - text) + sizeof(LINK_END) - 1;
+    if (state) {
+        state->link = text;
+        state->link_bytes = size == sizeof(LINK_CLOSE) - 1 ? 0 : size;
+    }
+    return size;
+}
+
+static size_t format_length(const char *text) {
+    return format_read(text, NULL);
+}
+
+static void format_append(text_buffer *out, const text_format *state) {
+    if (state->sgr_bytes) buffer_append(out, state->sgr, state->sgr_bytes);
+    if (state->link_bytes) buffer_append(out, state->link, state->link_bytes);
+}
+
 static void markdown_attrs(text_buffer *out, unsigned attrs) {
     if (attrs == MD_INLINE) {
         buffer_append(out, STYLE_INLINE, strlen(STYLE_INLINE));
         return;
     }
     char style[32];
-    snprintf(style, sizeof(style), "\x1b[0%s%s%sm",
+    snprintf(style, sizeof(style), "\x1b[0%s%s%s%sm",
              attrs & MD_BOLD ? ";1" : "", attrs & MD_ITALIC ? ";3" : "",
-             attrs & MD_INLINE ? ";36" : "");
+             attrs & MD_INLINE ? ";36" : "", attrs & MD_LINK ? ";4" : "");
     buffer_append(out, style, strlen(style));
 }
 
@@ -1418,23 +1458,67 @@ static int markdown_escaped(const char *text, size_t at) {
     return count & 1;
 }
 
-static int markdown_link_end(const char *text, size_t length, size_t *end) {
+typedef struct {
+    size_t label_end, target_start, target_end, end;
+} markdown_link;
+
+static int markdown_link_parse(const char *text, size_t length, markdown_link *link) {
     if (length < 5 || text[0] != '[') return 0;
     if (length > MARKDOWN_INLINE_MAX) length = MARKDOWN_INLINE_MAX;
     size_t at = 1;
-    while (at + 1 < length && (text[at] != ']' || text[at + 1] != '(' ||
-           markdown_escaped(text, at))) at++;
-    if (at + 1 >= length) return 0;
     size_t depth = 1;
-    for (at += 2; at < length; at++) {
-        if (markdown_escaped(text, at)) continue;
-        if (text[at] == '(') depth++;
-        if (text[at] == ')' && --depth == 0) {
-            *end = at + 1;
-            return 1;
-        }
+    for (; at < length; at++) {
+        if (text[at] == '[' && !markdown_escaped(text, at)) depth++;
+        if (text[at] == ']' && !markdown_escaped(text, at) && --depth == 0) break;
     }
-    return 0;
+    if (at + 1 >= length || text[at + 1] != '(') return 0;
+    link->label_end = at;
+    for (at += 2; at < length && text[at] == ' '; at++) {}
+    int angle = at < length && text[at] == '<';
+    at += angle;
+    link->target_start = at;
+    for (; at < length; at++) {
+        char ch = text[at];
+        if (ch == '\\' && at + 1 < length && ispunct((unsigned char)text[at + 1])) {
+            at++;
+            continue;
+        }
+        if (angle ? ch == '>' : (!depth && (ch == ')' || ch == ' '))) break;
+        if (!angle && ch == '(') depth++;
+        if (!angle && ch == ')') depth--;
+    }
+    if (at >= length) return 0;
+    link->target_end = at;
+    at += angle;
+    size_t after_target = at;
+    while (at < length && text[at] == ' ') at++;
+    if (at > after_target && at < length && strchr("\"'(", text[at])) {
+        char close = text[at] == '(' ? ')' : text[at];
+        for (at++; at < length; at++)
+            if (text[at] == close && !markdown_escaped(text, at)) break;
+        if (at == length) return 0;
+        for (at++; at < length && text[at] == ' '; at++) {}
+    }
+    if (at >= length || text[at] != ')') return 0;
+    link->end = at + 1;
+    return 1;
+}
+
+/* Restrict OSC 8 destinations to printable, URI-encoded web addresses. */
+static int markdown_link_uri(const char *text, const markdown_link *link, char *uri) {
+    size_t length = 0;
+    for (size_t at = link->target_start; at < link->target_end; at++) {
+        unsigned char ch = (unsigned char)text[at];
+        if (ch == '\\' && at + 1 < link->target_end && ispunct((unsigned char)text[at + 1]))
+            ch = (unsigned char)text[++at];
+        if (length == LINK_URI_MAX || ch <= ' ' || ch >= 0x7f || strchr("\"<>\\^\x60{|}", ch))
+            return 0;
+        uri[length++] = (char)ch;
+    }
+    uri[length] = 0;
+    size_t scheme = !strncasecmp(uri, "https://", 8) ? 8 :
+                    !strncasecmp(uri, "http://", 7) ? 7 : 0;
+    return scheme && length > scheme && !strchr("/?#", uri[scheme]);
 }
 
 static void markdown_inline(text_buffer *out, const char *text, size_t length,
@@ -1446,10 +1530,22 @@ static void markdown_inline(text_buffer *out, const char *text, size_t length,
             at += 2;
             continue;
         }
-        size_t link_end;
-        if (markdown_link_end(text + at, length - at, &link_end)) {
-            buffer_append(out, text + at, link_end);
-            at += link_end;
+        int image = text[at] == '!';
+        const char *label = text + at + image;
+        markdown_link link;
+        if (markdown_link_parse(label, length - at - image, &link)) {
+            char uri[LINK_URI_MAX + 1];
+            if (!image && !(attrs & MD_LINK) && link.label_end > 1 &&
+                markdown_link_uri(label, &link, uri)) {
+                buffer_append(out, LINK_OPEN, sizeof(LINK_OPEN) - 1);
+                buffer_append(out, uri, strlen(uri));
+                buffer_append(out, LINK_END, sizeof(LINK_END) - 1);
+                markdown_attrs(out, attrs | MD_LINK);
+                markdown_inline(out, label + 1, link.label_end - 1, attrs | MD_LINK, depth + 1);
+                buffer_append(out, LINK_CLOSE, sizeof(LINK_CLOSE) - 1);
+                markdown_attrs(out, attrs);
+            } else buffer_append(out, text + at, link.end + image);
+            at += link.end + image;
             continue;
         }
         char marker = text[at];
@@ -1643,8 +1739,8 @@ static int markdown_table(const char *source, int columns, text_buffer *out) {
         if (!width[c]) width[c] = 1;
         size_t cell_length = strlen(cells[i]);
         for (size_t at = 0; at < cell_length;) {
-            size_t sgr = sgr_length(cells[i] + at);
-            if (sgr) { at += sgr; continue; }
+            size_t format = format_length(cells[i] + at);
+            if (format) { at += format; continue; }
             size_t end = next_grapheme(cells[i], cell_length, at);
             int wide = grapheme_columns(cells[i] + at, end - at);
             if (wide > width[c]) width[c] = wide;
@@ -1858,7 +1954,7 @@ static size_t conversation_wrap_range(display_lines *lines, conversation_kind ki
                       kind == CONVERSATION_LEGEND && cols > 1 ? 1 : 0;
     const char *style = kind == CONVERSATION_REASONING ? STYLE_REASONING : STYLE_RESET;
     size_t length = strlen(text), at = 0;
-    char current_style[48] = "";
+    text_format format = {0};
     int another = 1;
     size_t height = 0;
     text_buffer line = {0};
@@ -1871,20 +1967,18 @@ static size_t conversation_wrap_range(display_lines *lines, conversation_kind ki
         } else for (int i = 0; i < prefix_cols; i++) buffer_append(&line, " ", 1);
         size_t prefix_bytes = line.length;
         size_t source_start = at;
-        size_t style_prefix = strlen(current_style);
-        if (*current_style) buffer_append(&line, current_style, strlen(current_style));
+        format_append(&line, &format);
+        size_t style_prefix = line.length - prefix_bytes;
         int row_continued = continued;
         int column = prefix_cols;
         int has_word = 0;
         size_t break_at = 0, break_line = 0;
-        char break_style[48] = "";
+        text_format break_format = {0};
         while (at < length && text[at] != '\n') {
-            size_t style_length = sgr_length(text + at);
-            if (style_length) {
-                memcpy(current_style, text + at, style_length);
-                current_style[style_length] = 0;
-                buffer_append(&line, text + at, style_length);
-                at += style_length;
+            size_t sequence = format_read(text + at, &format);
+            if (sequence) {
+                buffer_append(&line, text + at, sequence);
+                at += sequence;
                 continue;
             }
             size_t end = next_grapheme(text, length, at);
@@ -1899,7 +1993,7 @@ static size_t conversation_wrap_range(display_lines *lines, conversation_kind ki
                     int word_width = 0;
                     for (size_t scan = break_at; scan < length &&
                          text[scan] != '\n' && text[scan] != ' ';) {
-                        size_t skip = sgr_length(text + scan);
+                        size_t skip = format_length(text + scan);
                         if (skip) scan += skip;
                         else {
                             size_t word_end = next_grapheme(text, length, scan);
@@ -1910,7 +2004,7 @@ static size_t conversation_wrap_range(display_lines *lines, conversation_kind ki
                     if (word_width <= cols - prefix_cols) {
                         line.length = break_line;
                         line.data[line.length] = 0;
-                        strcpy(current_style, break_style);
+                        format = break_format;
                         at = break_at;
                     }
                 }
@@ -1927,7 +2021,7 @@ static size_t conversation_wrap_range(display_lines *lines, conversation_kind ki
                     if (has_word) {
                         break_at = end;
                         break_line = line.length;
-                        strcpy(break_style, current_style);
+                        break_format = format;
                     }
                 } else has_word = 1;
             }
@@ -1942,6 +2036,8 @@ static size_t conversation_wrap_range(display_lines *lines, conversation_kind ki
             if (kind == CONVERSATION_BASH && at == length) another = 0;
         }
         if (lines && height >= skip) {
+            /* A physical row may be painted by itself after a scroll. */
+            if (format.link_bytes) buffer_append(&line, LINK_CLOSE, sizeof(LINK_CLOSE) - 1);
             lines_add(lines, style, line.data ? line.data : "", line.length);
             display_line *row = &lines->items[lines->count - 1];
             row->source_end = at;
@@ -2324,23 +2420,19 @@ static void stream_commit(tui_app *app, int finish) {
         history_emit(app, &lines, count, finish && app->stream_kind != CONVERSATION_BASH ? 2 : 0);
         if (count) {
             size_t consumed = lines.items[count - 1].source_end;
-            char style[48] = "";
+            text_format format = {0};
             for (size_t at = 0; at < consumed;) {
-                size_t length = sgr_length(app->stream_text + at);
-                if (length) {
-                    memcpy(style, app->stream_text + at, length);
-                    style[length] = 0;
-                }
+                size_t length = format_read(app->stream_text + at, &format);
                 at += length ? length : 1;
             }
-            if (!strcmp(style, STYLE_RESET)) style[0] = 0;
-            size_t prefix = strlen(style), remaining = app->stream_text_len - consumed;
-            char *next = checked_realloc(NULL, prefix + remaining + 1);
-            memcpy(next, style, prefix);
-            memcpy(next + prefix, app->stream_text + consumed, remaining + 1);
+            if (format.sgr_bytes == sizeof(STYLE_RESET) - 1 &&
+                !memcmp(format.sgr, STYLE_RESET, format.sgr_bytes)) format.sgr_bytes = 0;
+            text_buffer next = {0};
+            format_append(&next, &format);
+            buffer_append(&next, app->stream_text + consumed, app->stream_text_len - consumed);
             free(app->stream_text);
-            app->stream_text = next;
-            app->stream_text_len = prefix + remaining;
+            app->stream_text = next.data;
+            app->stream_text_len = next.length;
             app->stream_continued = 1;
         }
         app->dirty = 1;

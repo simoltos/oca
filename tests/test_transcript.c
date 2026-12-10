@@ -222,7 +222,7 @@ static void test_metrics(void) {
 static char *without_styles(const char *text) {
     text_buffer plain = {0};
     for (size_t at = 0; text[at];) {
-        size_t length = sgr_length(text + at);
+        size_t length = format_length(text + at);
         if (length) at += length;
         else buffer_append(&plain, text + at++, 1);
     }
@@ -278,7 +278,12 @@ static void test_change_counts(void) {
 static void test_markdown(void) {
     const char *source = "## Heading\n"
                          "> **Hint:** [reference](https://example.test/a_(b))\n"
-                         "Link [**literal**](https://example.test/a_(b))\n"
+                         "Link [**label**](https://example.test/a_(b))\n"
+                         "- [CLP-1 — Differential Calculus: PDF](https://example.test/clp1.pdf)\n"
+                         "[See \\[PDF\\]](<https://example.test/a(b)> \"Download\")\n"
+                         "[local](file:///tmp/file) ![image](https://example.test/img)\n"
+                         "[unfinished](https://example.test/a_(b)\n"
+                         "\x60[code](https://example.test)\x60\n"
                          "\x60inline\x60 **bold** _italic_ ***both***\n"
                          "- \x60item\x60 **label**\n# *Title*\n"
                          "\x60\x60\x60" "c\n"
@@ -287,8 +292,13 @@ static void test_markdown(void) {
                          "\x60not inline\x60\n"
                          "\x60\x60\x60\n";
     const char *expected = "## Heading\n"
-                           " Hint  [reference](https://example.test/a_(b))\n"
-                           "Link [**literal**](https://example.test/a_(b))\n"
+                           " Hint  reference\n"
+                           "Link label\n"
+                           "- CLP-1 — Differential Calculus: PDF\n"
+                           "See [PDF]\n"
+                           "[local](file:///tmp/file) ![image](https://example.test/img)\n"
+                           "[unfinished](https://example.test/a_(b)\n"
+                           "[code](https://example.test)\n"
                            "inline bold italic both\n"
                            "- item label\n# Title\n"
                            "\x60\x60\x60" "c\n"
@@ -314,7 +324,9 @@ static void test_markdown(void) {
     free(plain);
     assert(strstr(whole.data, STYLE_HINT " Hint " STYLE_RESET));
     assert(strstr(whole.data, "- " STYLE_INLINE "item"));
-    assert(strstr(whole.data, "Link [**literal**](https://example.test/a_(b))"));
+    assert(strstr(whole.data, LINK_OPEN "https://example.test/a_(b)" LINK_END "\x1b[0;4mreference" LINK_CLOSE));
+    assert(strstr(whole.data, "\x1b[0;1;4mlabel"));
+    assert(strstr(whole.data, LINK_OPEN "https://example.test/a(b)" LINK_END "\x1b[0;4mSee [PDF]" LINK_CLOSE));
     assert(strstr(whole.data, "| value | not a table |"));
     assert(strstr(whole.data, STYLE_INLINE));
     assert(strstr(whole.data, "\x1b[0;1m"));
@@ -339,7 +351,9 @@ static void test_markdown(void) {
     assert(!strcmp(plain, "unclosed **span\nname_with_underscores\n*literal*\n"));
     free(plain);
     buffer_free(&whole);
-    char *safe = conversation_safe("\x60" "code\x60 \x1b[31mRED\x1b]0;bad\a");
+    char *safe = conversation_safe("\x60" "code\x60 \x1b[31mRED\x1b]0;bad\a\n"
+                                   "[bad](https://example.test/\x1b]0;bad\a)\n"
+                                   "[bad](https://example.test/\xc2\x9c" "bad)");
     markdown_feed(&md, &whole, safe);
     markdown_finish(&md, &whole);
     plain = without_styles(whole.data);
@@ -365,6 +379,33 @@ static void test_markdown(void) {
     assert(whole.length == length + 1 && !strcmp(whole.data, long_line));
     free(long_line);
     buffer_free(&whole);
+}
+
+static void test_markdown_link_reflow(void) {
+    const char *target = LINK_OPEN "https://example.test" LINK_END;
+    tui_app app = {.cols = 80, .rows = 24};
+    text_buffer formatted = {0};
+    const char *source = "[alpha beta](https://example.test) rest";
+    markdown_prose(&formatted, source, strlen(source));
+    display_lines wrapped = {0};
+    conversation_wrap(&wrapped, CONVERSATION_ASSISTANT, 0, formatted.data, 6);
+    assert(wrapped.count == 3);
+    assert(strstr(wrapped.items[0].text, target) && strstr(wrapped.items[0].text, "alpha " LINK_CLOSE));
+    assert(strstr(wrapped.items[1].text, target) && strstr(wrapped.items[1].text, "beta" LINK_CLOSE));
+    assert(!strstr(wrapped.items[2].text, LINK_OPEN));
+    history_emit(&app, &wrapped, wrapped.count, 0);
+    lines_free(&wrapped);
+
+    display_lines reflowed = {0}, selection = {0};
+    overlay_history(&app, &reflowed, 24);
+    assert(reflowed.count == 1 && strstr(reflowed.items[0].text, target));
+    assert(strstr(reflowed.items[0].text, "beta" LINK_CLOSE STYLE_RESET));
+    selection_row(&selection, &reflowed.items[0]);
+    assert(!strcmp(selection.items[0].text, "alpha beta rest"));
+    lines_free(&selection);
+    lines_free(&reflowed);
+    buffer_free(&formatted);
+    app_free(&app);
 }
 
 static void test_hints(void) {
@@ -1780,6 +1821,7 @@ int main(void) {
     test_metrics();
     test_change_counts();
     test_markdown();
+    test_markdown_link_reflow();
     test_hints();
     test_programming_hint_rendering();
     test_tables();
