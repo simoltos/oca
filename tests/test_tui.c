@@ -2526,10 +2526,12 @@ static void test_tool_folding(const char *executable) {
     app_send_text(&run, "\x1b[B ");
     assert(app_wait_current_absent(&run, "EARLY_BODY", 3000));
     assert(vt_rows_contain(&run.terminal, "READ_BODY"));
-    app_send_text(&run, "\x1b");
+    app_send_text(&run, "\x03");
     app_settle(&run);
     app_send_text(&run, "X");
     assert(app_wait_current(&run, "drafXt", 3000));
+    app_send_text(&run, "\x1b[46;5u\x04Y");
+    assert(app_wait_current(&run, "drafXYt", 3000));
     assert(vt_rows_contain(&run.terminal, "Working"));
     assert(!strstr(run.raw, "ctrl+."));
 

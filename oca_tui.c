@@ -2097,8 +2097,6 @@ static void fold_header(const tui_app *app, display_lines *page, const display_l
     out->accent2_end = line.length;
     out->accent2_style = STYLE_CHEVRON;
     buffer_free(&line);
-    if (row->fold_open && clipped)
-        conversation_wrap(page, CONVERSATION_ACTION, 0, text + (icon && *text == ' '), cols);
     if (row->fold_open && row->fold_omitted)
         lines_wrap(page, STYLE_MUTED, "", "...[tool output omitted]", cols, SIZE_MAX, NULL, NULL);
 }
@@ -2112,14 +2110,14 @@ static size_t fold_end(const display_lines *history, size_t head, size_t limit) 
 /* Join physical slices before wrapping at the new width. */
 static size_t retained_group(const tui_app *app, display_lines *target, const display_lines *history,
                              size_t first, size_t limit, int cols) {
-    /* A completed tool owns its separator. Only the gap between two closed
-     * calls has zero height. Body whitespace and message gaps are independent. */
+    /* A tool's separator stays at the end of the group. Within the group,
+     * only an open tool needs a separator after its result. */
     if (history->items[first].conversation_kind == CONVERSATION_FOLD_GAP &&
         first && first + 1 < history->count) {
         const display_line *before = &history->items[first - 1];
         before -= before->fold_offset;
         const display_line *after = &history->items[first + 1];
-        if (before->fold_id && after->fold_id && !before->fold_open && !after->fold_open)
+        if (before->fold_id && after->fold_id && !before->fold_open)
             return first + 1;
     }
     if (history->items[first].fold_id) {
@@ -5375,6 +5373,7 @@ static void handle_byte(tui_app *app, unsigned char byte) {
     }
     if (app->fold_focus) {
         if (byte == ' ') fold_toggle(app, app->fold_focus, app->fold_focus_row);
+        if (byte == 3 || byte == 4) plain_escape(app);
         if (byte != 0x1f) return;
         app->fold_focus = 0;
     }

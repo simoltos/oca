@@ -975,7 +975,7 @@ static void test_tool_pictograms_and_gaps(void) {
                         assert(pos < page.count && !strcmp(page.items[pos++].text, "next"));
                     }
                 }
-                if (i == 2 || open || (mask & (2u << i)))
+                if (i == 2 || open)
                     assert(pos < page.count && !*page.items[pos++].text);
             }
             assert(pos + 1 == page.count && !strcmp(page.items[pos].text, "after calls"));
@@ -997,15 +997,15 @@ static void test_tool_pictograms_and_gaps(void) {
             }
             lines_free(&page);
         }
-        /* At ten columns the pictogram fits alongside the path. The textual
-         * header wraps its full invocation into the expanded details. */
+        /* At ten columns the text header clips and the pictogram fits.
+         * In both cases the result starts directly below the header. */
         app.cols = 10;
-        const display_line *first = &app.retained.items[heads[0]];
         display_lines narrow = {0};
-        fold_header(&app, &narrow, first, app.cols);
-        assert(narrow.count == history_group_rows(&app, &app.retained, heads[0], heads[0] + 1));
-        assert((narrow.count == 1) == graphics);
-        for (size_t i = 0; i < narrow.count; i++) assert(text_columns(narrow.items[i].text) <= app.cols);
+        overlay_history(&app, &narrow, 24);
+        assert(narrow.count > 1 && narrow.items[0].fold_id);
+        assert(text_columns(narrow.items[0].text) <= app.cols);
+        assert(!!strstr(narrow.items[0].text, "…") == !graphics);
+        assert(!strcmp(narrow.items[1].text, "A"));
         lines_free(&narrow);
         app.cols = 80;
     }

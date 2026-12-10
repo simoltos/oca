@@ -109,8 +109,10 @@ prompt. The composer draft is retained while this prompt is displayed.
 Each file, web, or Bash call made by the model has a one-line header. Its
 gray chevron points right when the result is closed and down when it is open.
 Click the chevron to open or close the result below the header.
-Closed tool calls appear on consecutive rows. If either call is open,
-one blank row separates the calls. The result starts directly below its header.
+Closed tool calls appear on consecutive rows. When you open a result, its
+content starts directly below the header, even if the header is truncated.
+One blank row separates an open result from the next tool call.
+The last tool call uses the blank row at the end of the group.
 With `TERM` set to `xterm-ghostty` or `xterm-kitty`, OCA checks for graphics
 support. A positive reply enables two-cell pictograms and rotates the chevron
 around the center of its cell. Text terminals use tool names and font glyphs.
@@ -123,7 +125,7 @@ Press `ctrl+.` to select a tool with the keyboard. Use Up and Down to move
 between tool headers. Scrolling with the wheel, touchpad, PageUp, or PageDown
 keeps the same tool selected. Press Space to open or close its result.
 If the header is off screen, Space brings it back into view.
-Press Esc to return to your draft. Keyboard selection requires a terminal
+Press Esc, Ctrl+C, or Ctrl+D to return to your draft. Keyboard selection requires a terminal
 that sends a distinct sequence for `ctrl+.`.
 
 Model calls start closed. The `show` preferences set the initial state for
