@@ -350,8 +350,8 @@ static const char *const KIMI_LEVELS[] = {"low", "high", "max"};
 
 static const oca_model_definition BUILTIN_MODELS[] = {
     /* Codex OAuth profile: 872000 context, 95% usable input. Ordinary efforts
-     * exclude Codex's multi-agent ultra mode. Audited 2026-12-10. */
-    {"gpt-6.2-astra", "gpt-6.2-astra", "openai", 872000, GPT_LEVELS, 5, 828400},
+     * exclude ultra and persistent. Audited 2026-12-12. */
+    {"gpt-6.3-astra", "gpt-6.3-astra", "openai", 872000, GPT_LEVELS, 5, 828400},
     {"gpt-6.2-sol", "gpt-6.2-sol", "openai", 872000, GPT_LEVELS, 5, 828400},
     {"gpt-6.1-terra", "gpt-6.1-terra", "openai", 872000, GPT_LEVELS, 5, 828400},
     {"gpt-6-luna", "gpt-6-luna", "openai", 872000, GPT_LEVELS, 5, 828400},

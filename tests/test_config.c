@@ -161,7 +161,7 @@ static void check_saved_routes(const char *path) {
 static void check_aliases(const char *config, const char *models) {
     char err[256];
     config_store cfg;
-    write_text(config, "{\"model_aliases\":{\"gpt-6.2-astra\":\"astra\","
+    write_text(config, "{\"model_aliases\":{\"gpt-6.3-astra\":\"astra\","
                        "\"gpt-6.2-sol\":\"sol62\",\"gpt-6.1-terra\":\"terra61\",\"k3.1-pro\":\"kimi31\"},"
                        "\"show\":{\"reasoning\":true}}");
     assert(!load_config(&cfg, err, sizeof(err)));
@@ -183,7 +183,7 @@ static void check_aliases(const char *config, const char *models) {
         if (alias) definitions[i].name = alias->valuestring;
     }
     oca_llm *llm = oca_llm_create(NULL, definitions, count, err, sizeof(err));
-    assert(llm && !strcmp(oca_llm_model_resolve(llm, "astra")->id, "gpt-6.2-astra"));
+    assert(llm && !strcmp(oca_llm_model_resolve(llm, "astra")->id, "gpt-6.3-astra"));
     const oca_model *sol = oca_llm_model_resolve(llm, "sol62");
     assert(sol && sol == oca_llm_model_resolve(llm, "gpt-6.2-sol"));
     assert(!strcmp(sol->provider, "openai") && sol->credential_kind == OCA_CREDENTIAL_OAUTH);
@@ -201,7 +201,7 @@ static void check_aliases(const char *config, const char *models) {
     oca_llm_destroy(llm);
     free(definitions);
     free_config(&cfg);
-    assert(!save_config(NULL, "gpt-6.2-astra", "high", err, sizeof(err)));
+    assert(!save_config(NULL, "gpt-6.3-astra", "high", err, sizeof(err)));
     char *saved = read_text(config);
     assert(strstr(saved, "\"model_aliases\"") && strstr(saved, "\"astra\"") &&
            strstr(saved, "\"show\""));
@@ -212,9 +212,9 @@ static void check_aliases(const char *config, const char *models) {
         "{\"model_aliases\":{\"k3.1-pro\":1}}",
         "{\"model_aliases\":{\"k3.1-pro\":\"bad alias\"}}",
         "{\"model_aliases\":{\"k3.1-pro\":\"a\",\"k3.1-pro\":\"b\"}}",
-        "{\"model_aliases\":{\"k3.1-pro\":\"a\",\"gpt-6.2-astra\":\"a\"}}",
-        "{\"model_aliases\":{\"gpt-6.2-astra\":\"k3.1-pro\"}}",
-        "{\"model_aliases\":{\"gpt-6.2-astra\":\"gpt-6.2-sol\"}}"
+        "{\"model_aliases\":{\"k3.1-pro\":\"a\",\"gpt-6.3-astra\":\"a\"}}",
+        "{\"model_aliases\":{\"gpt-6.3-astra\":\"k3.1-pro\"}}",
+        "{\"model_aliases\":{\"gpt-6.3-astra\":\"gpt-6.2-sol\"}}"
     };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
         write_text(config, invalid[i]);
@@ -225,7 +225,7 @@ static void check_aliases(const char *config, const char *models) {
         free(saved);
     }
 
-    const char *legacy = "{\"gpt-6.2-astra\":{\"alias\":\"astra\",\"provider\":\"openai\","
+    const char *legacy = "{\"gpt-6.3-astra\":{\"alias\":\"astra\",\"provider\":\"openai\","
                          "\"context_limit\":872000,\"reasoning_levels\":[\"high\"]},"
                          "\"k3.1-pro\":{\"alias\":\"mykimi\"},"
                          "\"personal-only\":{\"provider\":\"kimi\"}}";
@@ -234,7 +234,7 @@ static void check_aliases(const char *config, const char *models) {
     assert(!load_config(&cfg, err, sizeof(err)));
     assert(!migrate_model_aliases(&cfg, err, sizeof(err)));
     assert(cfg.model_aliases && cfg.display.show_reasoning);
-    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(cfg.model_aliases, "gpt-6.2-astra")->valuestring, "astra"));
+    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(cfg.model_aliases, "gpt-6.3-astra")->valuestring, "astra"));
     assert(!strcmp(cJSON_GetObjectItemCaseSensitive(cfg.model_aliases, "k3.1-pro")->valuestring, "mykimi"));
     struct stat before, after;
     assert(!stat(config, &before));
@@ -245,10 +245,10 @@ static void check_aliases(const char *config, const char *models) {
     assert(!strcmp(saved, legacy));
     free(saved);
 
-    write_text(config, "{\"model_aliases\":{\"gpt-6.2-astra\":\"chosen\"}}");
+    write_text(config, "{\"model_aliases\":{\"gpt-6.3-astra\":\"chosen\"}}");
     assert(!load_config(&cfg, err, sizeof(err)));
     assert(!migrate_model_aliases(&cfg, err, sizeof(err)));
-    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(cfg.model_aliases, "gpt-6.2-astra")->valuestring, "chosen"));
+    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(cfg.model_aliases, "gpt-6.3-astra")->valuestring, "chosen"));
     free_config(&cfg);
 
     write_text(models, "{broken");

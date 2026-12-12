@@ -15,7 +15,7 @@ mkdir "$stage/home"
 HOME="$stage/home" "$stage/usr/local/bin/oca" --help > /dev/null
 [ ! -e "$stage/home/.oca" ]
 HOME="$stage/home" "$stage/usr/local/bin/oca" models > "$stage/listing"
-grep -q '^gpt-6[.]2-astra ' "$stage/listing"
+grep -q '^gpt-6[.]3-astra ' "$stage/listing"
 [ ! -e "$stage/home/.oca/models.json" ]
 [ -z "$(install_oca)" ]
 [ ! -e "$stage/usr/local/share/oca/models.json" ]

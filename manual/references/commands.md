@@ -33,7 +33,7 @@ Starting in a workspace does not require a trust question or registration.
 
 ```sh
 oca -m k3.1-pro --reasoning high
-oca -m gpt-6.2-astra --reasoning high "Explain this project."
+oca -m gpt-6.3-astra --reasoning high "Explain this project."
 oca exec -m deepseek-flash --reasoning off "Summarize AGENTS.md."
 ```
 
@@ -87,7 +87,7 @@ aliases and preferences. Credentials remain in `auth.json`.
 ```json
 {
   "model_aliases": {
-    "gpt-6.2-astra": "work"
+    "gpt-6.3-astra": "work"
   },
   "last_used": {
     "model": "k3.1-pro",
@@ -141,7 +141,7 @@ The compiled catalog includes these models:
 
 | Remote ID | Provider | OCA context cap | OCA input budget | Reasoning levels |
 | --- | --- | ---: | ---: | --- |
-| `gpt-6.2-astra` | OpenAI | 872000 | 828400 | `low`, `medium`, `high`, `xhigh`, `max` |
+| `gpt-6.3-astra` | OpenAI | 872000 | 828400 | `low`, `medium`, `high`, `xhigh`, `max` |
 | `gpt-6.2-sol` | OpenAI | 872000 | 828400 | `low`, `medium`, `high`, `xhigh`, `max` |
 | `gpt-6.1-terra` | OpenAI | 872000 | 828400 | `low`, `medium`, `high`, `xhigh`, `max` |
 | `gpt-6-luna` | OpenAI | 872000 | 828400 | `low`, `medium`, `high`, `xhigh`, `max` |
@@ -153,7 +153,7 @@ K3.1 Pro requires thinking and uses the Plus/Moderato context cap.
 For DeepSeek, `off` disables thinking. OpenAI uses browser OAuth; Kimi and
 DeepSeek request API keys when needed. Access depends on your provider account.
 
-- For OpenAI, OCA uses the context limits from the December 10, 2026 OAuth
+- For OpenAI, OCA uses the context limits from the December 12, 2026 OAuth
   model catalog. Each model allows 95% of its 872,000-token window for input.
 - DeepSeek Flash's [published model configuration](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/main/config.json)
   specifies a 1,048,576-token window. OCA subtracts 131,072, leaving
